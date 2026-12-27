@@ -1,0 +1,733 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  LayoutDashboard, PlusCircle, Milk, Shirt, Users, Coffee, Receipt,
+  Wallet, BarChart3, Settings, Sun, Moon, Home, Building2, Check,
+  X, MessageCircle, MessageSquare, Phone, Edit3, Save, IndianRupee,
+  Download, RotateCcw, AlertCircle, Calendar, ArrowUpRight, Trash2
+} from 'lucide-react';
+import {
+  ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, PieChart, Pie, Cell
+} from 'recharts';
+
+const STORAGE_KEY = 'dailytrack_state_v1';
+
+const DEFAULT_STATE = {
+  mode: 'household',
+  darkMode: false,
+  budgets: { householdMonthly: 15000, officeMonthly: 25000, officeTeaDaily: 600 },
+  providers: [
+    { id: 'p1', mode: 'household', name: 'Ramesh Dairy', service: 'Milk', phone: '9876543210', upiId: 'rameshdairy@upi', rate: 60, active: true },
+    { id: 'p2', mode: 'household', name: 'Mohan Ironing', service: 'Ironing', phone: '9876543211', upiId: 'mohanironing@upi', rate: 8, active: true },
+    { id: 'p3', mode: 'household', name: 'Sunita Tai', service: 'Maid', phone: '9876543212', upiId: 'sunitatai@upi', rate: 2500, active: true },
+    { id: 'p4', mode: 'office', name: 'Sharma Tea Stall', service: 'Tea/Coffee', phone: '9876543213', upiId: 'sharmatea@upi', rate: 12, active: true },
+  ],
+  milkEntries: [
+    { id: 'm1', date: '2026-12-25', slot: 'Morning', type: 'Cow Milk', qty: 2, rate: 60, status: 'Received', providerId: 'p1' },
+    { id: 'm2', date: '2026-12-26', slot: 'Morning', type: 'Cow Milk', qty: 2, rate: 60, status: 'Received', providerId: 'p1' },
+    { id: 'm3', date: '2026-12-27', slot: 'Morning', type: 'Buffalo Milk', qty: 1.5, rate: 70, status: 'Received', providerId: 'p1' },
+  ],
+  ironingEntries: [
+    { id: 'i1', date: '2026-12-26', category: 'Shirt', given: 5, returned: 3, rate: 8, providerId: 'p2' },
+    { id: 'i2', date: '2026-12-27', category: 'Trouser', given: 2, returned: 0, rate: 12, providerId: 'p2' },
+  ],
+  maidAttendance: [
+    { id: 'a1', date: '2026-12-26', providerId: 'p3', status: 'Present' },
+    { id: 'a2', date: '2026-12-27', providerId: 'p3', status: 'Present' },
+  ],
+  officeOrders: [
+    { id: 'o1', date: '2026-12-27', item: 'Tea', qty: 10, rate: 12, department: 'Engineering', note: 'Morning standup', providerId: 'p4' },
+    { id: 'o2', date: '2026-12-27', item: 'Coffee', qty: 5, rate: 15, department: 'Sales', note: 'Client call', providerId: 'p4' },
+  ],
+  utilityBills: [
+    { id: 'b1', mode: 'household', category: 'Electricity', provider: 'MSEDCL', amount: 1850, dueDate: '2026-12-30', status: 'Unpaid' },
+    { id: 'b2', mode: 'household', category: 'Broadband', provider: 'Airtel Xstream', amount: 999, dueDate: '2026-12-28', status: 'Paid' },
+    { id: 'b3', mode: 'office', category: 'Office Internet', provider: 'JioFiber Business', amount: 2499, dueDate: '2026-12-31', status: 'Unpaid' },
+  ],
+  payments: [
+    { id: 'pay1', mode: 'household', date: '2026-12-26', providerId: 'p1', amount: 120, method: 'UPI', ref: 'UPI-884122', note: 'Milk settlement' },
+    { id: 'pay2', mode: 'office', date: '2026-12-27', providerId: 'p4', amount: 100, method: 'Cash', ref: 'CASH-01', note: 'Partial tea bill' },
+  ],
+};
+
+const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444'];
+
+const formatINR = (num) => `₹${Number(num || 0).toLocaleString('en-IN')}`;
+const todayStr = () => new Date().toISOString().split('T')[0];
+
+const openWhatsApp = (phone, message) => {
+  const clean = (phone || '').replace(/\D/g, '');
+  if (!clean) return;
+  const full = clean.length === 10 ? `91${clean}` : clean;
+  window.open(`https://wa.me/${full}?text=${encodeURIComponent(message)}`, '_blank');
+};
+
+const openSms = (phone, message) => {
+  const clean = (phone || '').replace(/\D/g, '');
+  if (!clean) return;
+  window.open(`sms:${clean}?body=${encodeURIComponent(message)}`, '_self');
+};
+
+const openUpiPayment = ({ upiId, name, amount, note }) => {
+  const params = new URLSearchParams({
+    pa: (upiId || '').trim(),
+    pn: name || 'Vendor',
+    am: String(Number(amount || 0).toFixed(2)),
+    cu: 'INR',
+    tn: note || 'DailyTrack Payment',
+  });
+  const link = document.createElement('a');
+  link.href = `upi://pay?${params.toString()}`;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+};
+
+export default function DailyTrack() {
+  const [state, setState] = useState(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      return saved ? JSON.parse(saved) : DEFAULT_STATE;
+    } catch {
+      return DEFAULT_STATE;
+    }
+  });
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [toast, setToast] = useState('');
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  }, [state]);
+
+  const showToast = (msg) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 3000);
+  };
+
+  const isDark = state.darkMode;
+  const isHousehold = state.mode === 'household';
+
+  const stats = useMemo(() => {
+    const milkTotal = state.milkEntries
+      .filter((m) => m.status !== 'Missed')
+      .reduce((acc, m) => acc + m.qty * m.rate, 0);
+    const ironingTotal = state.ironingEntries.reduce((acc, i) => acc + i.given * i.rate, 0);
+    const pendingClothes = state.ironingEntries.reduce((acc, i) => acc + Math.max(0, i.given - i.returned), 0);
+    const officeTeaTotal = state.officeOrders.reduce((acc, o) => acc + o.qty * o.rate, 0);
+    const officeCups = state.officeOrders.reduce((acc, o) => acc + Number(o.qty), 0);
+
+    const providerExpense = (p) => {
+      if (p.service === 'Milk') return state.milkEntries.filter((m) => m.providerId === p.id && m.status !== 'Missed').reduce((s, m) => s + m.qty * m.rate, 0);
+      if (p.service === 'Ironing') return state.ironingEntries.filter((i) => i.providerId === p.id).reduce((s, i) => s + i.given * i.rate, 0);
+      if (p.service === 'Tea/Coffee') return state.officeOrders.filter((o) => o.providerId === p.id).reduce((s, o) => s + o.qty * o.rate, 0);
+      return 0;
+    };
+
+    const providerPaid = (pId) => state.payments.filter((pay) => pay.providerId === pId).reduce((s, pay) => s + Number(pay.amount), 0);
+
+    const totalOutstanding = state.providers
+      .filter((p) => p.mode === state.mode)
+      .reduce((acc, p) => acc + Math.max(0, providerExpense(p) - providerPaid(p.id)), 0);
+
+    return { milkTotal, ironingTotal, pendingClothes, officeTeaTotal, officeCups, providerExpense, providerPaid, totalOutstanding };
+  }, [state]);
+
+  const navItems = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'daily', label: 'Daily Entries', icon: PlusCircle },
+    { id: 'services', label: 'Services', icon: Milk },
+    { id: 'providers', label: 'Providers', icon: Users },
+    { id: 'office', label: 'Office Orders', icon: Coffee },
+    { id: 'bills', label: 'Utility Bills', icon: Receipt },
+    { id: 'payments', label: 'Payments', icon: Wallet },
+    { id: 'reports', label: 'Reports', icon: BarChart3 },
+    { id: 'settings', label: 'Settings', icon: Settings },
+  ];
+
+  const cardClass = isDark
+    ? 'bg-slate-800 border-slate-700 text-slate-100'
+    : 'bg-white border-slate-200 text-slate-900';
+
+  return (
+    <div className={`min-h-screen flex flex-col md:flex-row ${isDark ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
+      {/* Sidebar */}
+      <aside className={`w-full md:w-64 border-b md:border-b-0 md:border-r flex-shrink-0 ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+        <div className="p-4 flex items-center justify-between border-b border-slate-200/20">
+          <div className="flex items-center gap-2 font-bold text-lg text-blue-600">
+            <Wallet className="w-6 h-6" />
+            <span>DailyTrack</span>
+          </div>
+          <button
+            onClick={() => setState((s) => ({ ...s, darkMode: !s.darkMode }))}
+            className={`p-2 rounded-lg ${isDark ? 'bg-slate-800 text-amber-400' : 'bg-slate-100 text-slate-600'}`}
+          >
+            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+        </div>
+
+        {/* Mode Switcher */}
+        <div className="p-3">
+          <div className={`grid grid-cols-2 p-1 rounded-xl ${isDark ? 'bg-slate-800' : 'bg-slate-100'}`}>
+            <button
+              onClick={() => setState((s) => ({ ...s, mode: 'household' }))}
+              className={`flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition ${isHousehold ? 'bg-blue-600 text-white shadow' : 'text-slate-500'}`}
+            >
+              <Home className="w-3.5 h-3.5" /> Household
+            </button>
+            <button
+              onClick={() => setState((s) => ({ ...s, mode: 'office' }))}
+              className={`flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition ${!isHousehold ? 'bg-blue-600 text-white shadow' : 'text-slate-500'}`}
+            >
+              <Building2 className="w-3.5 h-3.5" /> Office
+            </button>
+          </div>
+        </div>
+
+        <nav className="px-3 pb-4 flex md:flex-col gap-1 overflow-x-auto">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setActiveTab(item.id)}
+                className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium whitespace-nowrap transition ${
+                  active
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : isDark
+                    ? 'text-slate-300 hover:bg-slate-800'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+      </aside>
+
+      {/* Main Content */}
+      <main className="flex-1 p-4 md:p-8 overflow-y-auto">
+        {toast && (
+          <div className="fixed bottom-4 right-4 z-50 bg-emerald-600 text-white px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium flex items-center gap-2">
+            <Check className="w-4 h-4" /> {toast}
+          </div>
+        )}
+
+        {activeTab === 'dashboard' && (
+          <div className="space-y-6">
+            <div>
+              <h1 className="text-2xl font-bold">{isHousehold ? 'Household Dashboard' : 'Office Dashboard'}</h1>
+              <p className="text-sm text-slate-500">Live summary of your recurring services, consumption & dues</p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {isHousehold ? (
+                <>
+                  <StatCard title="Milk Expense" value={formatINR(stats.milkTotal)} sub="Recorded deliveries" cardClass={cardClass} />
+                  <StatCard title="Ironing Expense" value={formatINR(stats.ironingTotal)} sub={`${stats.pendingClothes} clothes pending`} cardClass={cardClass} />
+                  <StatCard title="Outstanding Dues" value={formatINR(stats.totalOutstanding)} sub="Payable to providers" cardClass={cardClass} highlight />
+                  <StatCard title="Unpaid Bills" value={formatINR(state.utilityBills.filter((b) => b.mode === 'household' && b.status === 'Unpaid').reduce((s, b) => s + b.amount, 0))} sub="Upcoming utilities" cardClass={cardClass} />
+                </>
+              ) : (
+                <>
+                  <StatCard title="Tea & Coffee Expense" value={formatINR(stats.officeTeaTotal)} sub={`${stats.officeCups} total cups`} cardClass={cardClass} />
+                  <StatCard title="Vendor Outstanding" value={formatINR(stats.totalOutstanding)} sub="Pending vendor dues" cardClass={cardClass} highlight />
+                  <StatCard title="Office Bills Due" value={formatINR(state.utilityBills.filter((b) => b.mode === 'office' && b.status === 'Unpaid').reduce((s, b) => s + b.amount, 0))} sub="Internet & utilities" cardClass={cardClass} />
+                  <StatCard title="Monthly Budget" value={formatINR(state.budgets.officeMonthly)} sub="Configured limit" cardClass={cardClass} />
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'daily' && (
+          <DailyEntriesView state={state} setState={setState} cardClass={cardClass} showToast={showToast} />
+        )}
+
+        {activeTab === 'services' && (
+          <ServicesView state={state} cardClass={cardClass} />
+        )}
+
+        {activeTab === 'providers' && (
+          <ProvidersView state={state} setState={setState} stats={stats} cardClass={cardClass} showToast={showToast} />
+        )}
+
+        {activeTab === 'office' && (
+          <OfficeOrdersView state={state} setState={setState} cardClass={cardClass} showToast={showToast} />
+        )}
+
+        {activeTab === 'bills' && (
+          <UtilityBillsView state={state} setState={setState} cardClass={cardClass} showToast={showToast} />
+        )}
+
+        {activeTab === 'payments' && (
+          <PaymentsView state={state} setState={setState} cardClass={cardClass} showToast={showToast} />
+        )}
+
+        {activeTab === 'reports' && (
+          <ReportsView state={state} stats={stats} cardClass={cardClass} />
+        )}
+
+        {activeTab === 'settings' && (
+          <div className={`p-6 rounded-2xl border max-w-xl space-y-4 ${cardClass}`}>
+            <h2 className="text-lg font-bold">Settings & Reset</h2>
+            <p className="text-sm text-slate-500">All data is stored locally in your browser via localStorage.</p>
+            <button
+              onClick={() => {
+                setState(DEFAULT_STATE);
+                showToast('Demo data restored');
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-600 text-white text-sm font-medium hover:bg-rose-700"
+            >
+              <RotateCcw className="w-4 h-4" /> Reset to Default Demo Data
+            </button>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+
+function StatCard({ title, value, sub, cardClass, highlight }) {
+  return (
+    <div className={`p-5 rounded-2xl border ${cardClass}`}>
+      <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">{title}</p>
+      <p className={`text-2xl font-bold mt-1 ${highlight ? 'text-rose-500' : ''}`}>{value}</p>
+      <p className="text-xs text-slate-400 mt-1">{sub}</p>
+    </div>
+  );
+}
+
+function DailyEntriesView({ state, setState, cardClass, showToast }) {
+  const milkProvider = state.providers.find((p) => p.service === 'Milk');
+  const ironProvider = state.providers.find((p) => p.service === 'Ironing');
+  const [milk, setMilk] = useState({ date: todayStr(), slot: 'Morning', type: 'Cow Milk', qty: 2, rate: 60, status: 'Received', notify: 'both' });
+  const [lastMilkMsg, setLastMilkMsg] = useState(null);
+  const [iron, setIron] = useState({ date: todayStr(), category: 'Shirt', given: 5, returned: 0, rate: 8, notify: 'both' });
+  const [lastIronMsg, setLastIronMsg] = useState(null);
+
+  const handleMilkSave = (e) => {
+    e.preventDefault();
+    const entry = { ...milk, id: `m_${Date.now()}`, qty: Number(milk.qty), rate: Number(milk.rate), providerId: milkProvider?.id || 'p1' };
+    setState((s) => ({ ...s, milkEntries: [entry, ...s.milkEntries] }));
+    const msg = `Milk Entry (${entry.date} - ${entry.slot}): ${entry.qty} L ${entry.type}, Status: ${entry.status}, Amt: ₹${entry.qty * entry.rate}`;
+    setLastMilkMsg({ phone: milkProvider?.phone || '', msg });
+    if (milk.notify === 'whatsapp' || milk.notify === 'both') openWhatsApp(milkProvider?.phone, msg);
+    if (milk.notify === 'sms' || milk.notify === 'both') openSms(milkProvider?.phone, msg);
+    showToast('Milk delivery recorded!');
+  };
+
+  const handleIronSave = (e) => {
+    e.preventDefault();
+    const entry = { ...iron, id: `i_${Date.now()}`, given: Number(iron.given), returned: Number(iron.returned), rate: Number(iron.rate), providerId: ironProvider?.id || 'p2' };
+    setState((s) => ({ ...s, ironingEntries: [entry, ...s.ironingEntries] }));
+    const msg = `Ironing Entry (${entry.date}): ${entry.given} ${entry.category}(s) handed over @ ₹${entry.rate}/pc = ₹${entry.given * entry.rate}`;
+    setLastIronMsg({ phone: ironProvider?.phone || '', msg });
+    if (iron.notify === 'whatsapp' || iron.notify === 'both') openWhatsApp(ironProvider?.phone, msg);
+    if (iron.notify === 'sms' || iron.notify === 'both') openSms(ironProvider?.phone, msg);
+    showToast('Ironing entry recorded!');
+  };
+
+  return (
+    <div className="space-y-6">
+      <h1 className="text-2xl font-bold">Smart Daily Entry</h1>
+
+      {/* Milk Form */}
+      <form onSubmit={handleMilkSave} className={`p-5 rounded-2xl border space-y-4 ${cardClass}`}>
+        <h2 className="font-bold flex items-center gap-2"><Milk className="w-5 h-5 text-blue-600" /> Milk Delivery</h2>
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+          <input type="date" value={milk.date} onChange={(e) => setMilk({ ...milk, date: e.target.value })} className="border rounded-lg p-2 text-sm text-slate-900" />
+          <select value={milk.slot} onChange={(e) => setMilk({ ...milk, slot: e.target.value })} className="border rounded-lg p-2 text-sm text-slate-900">
+            <option>Morning</option><option>Evening</option>
+          </select>
+          <select value={milk.type} onChange={(e) => setMilk({ ...milk, type: e.target.value })} className="border rounded-lg p-2 text-sm text-slate-900">
+            <option>Cow Milk</option><option>Buffalo Milk</option><option>Toned</option>
+          </select>
+          <input type="number" step="0.5" value={milk.qty} onChange={(e) => setMilk({ ...milk, qty: e.target.value })} placeholder="Qty (L)" className="border rounded-lg p-2 text-sm text-slate-900" />
+          <input type="number" value={milk.rate} onChange={(e) => setMilk({ ...milk, rate: e.target.value })} placeholder="Rate (₹)" className="border rounded-lg p-2 text-sm text-slate-900" />
+          <select value={milk.status} onChange={(e) => setMilk({ ...milk, status: e.target.value })} className="border rounded-lg p-2 text-sm text-slate-900">
+            <option>Received</option><option>Missed</option><option>Extra</option>
+          </select>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <select value={milk.notify} onChange={(e) => setMilk({ ...milk, notify: e.target.value })} className="border rounded-lg p-2 text-xs text-slate-900">
+            <option value="both">Notify: WhatsApp & SMS</option>
+            <option value="whatsapp">Notify: WhatsApp only</option>
+            <option value="sms">Notify: SMS only</option>
+            <option value="none">Do not notify</option>
+          </select>
+          <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded-xl text-sm font-semibold">Save Milk Entry</button>
+        </div>
+        {lastMilkMsg && (
+          <div className="flex gap-2 pt-2">
+            <button type="button" onClick={() => openWhatsApp(lastMilkMsg.phone, lastMilkMsg.msg)} className="text-xs px-3 py-1.5 bg-emerald-600 text-white rounded-lg flex items-center gap-1"><MessageCircle className="w-3.5 h-3.5" /> WhatsApp Again</button>
+            <button type="button" onClick={() => openSms(lastMilkMsg.phone, lastMilkMsg.msg)} className="text-xs px-3 py-1.5 bg-blue-600 text-white rounded-lg flex items-center gap-1"><MessageSquare className="w-3.5 h-3.5" /> Send SMS</button>
+          </div>
+        )}
+      </form>
+
+      {/* Ironing Form */}
+      <form onSubmit={handleIronSave} className={`p-5 rounded-2xl border space-y-4 ${cardClass}`}>
+        <h2 className="font-bold flex items-center gap-2"><Shirt className="w-5 h-5 text-indigo-600" /> Hand Over Ironing</h2>
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <input type="date" value={iron.date} onChange={(e) => setIron({ ...iron, date: e.target.value })} className="border rounded-lg p-2 text-sm text-slate-900" />
+          <select value={iron.category} onChange={(e) => setIron({ ...iron, category: e.target.value })} className="border rounded-lg p-2 text-sm text-slate-900">
+            <option>Shirt</option><option>Trouser</option><option>Jeans</option><option>T-shirt</option><option>Kurta</option><option>Saree</option><option>Bedsheet</option><option>Other</option>
+          </select>
+          <input type="number" value={iron.given} onChange={(e) => setIron({ ...iron, given: e.target.value })} placeholder="Given" className="border rounded-lg p-2 text-sm text-slate-900" />
+          <input type="number" value={iron.returned} onChange={(e) => setIron({ ...iron, returned: e.target.value })} placeholder="Returned" className="border rounded-lg p-2 text-sm text-slate-900" />
+          <input type="number" value={iron.rate} onChange={(e) => setIron({ ...iron, rate: e.target.value })} placeholder="Rate (₹)" className="border rounded-lg p-2 text-sm text-slate-900" />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <select value={iron.notify} onChange={(e) => setIron({ ...iron, notify: e.target.value })} className="border rounded-lg p-2 text-xs text-slate-900">
+            <option value="both">Notify: WhatsApp & SMS</option>
+            <option value="whatsapp">Notify: WhatsApp only</option>
+            <option value="sms">Notify: SMS only</option>
+            <option value="none">Do not notify</option>
+          </select>
+          <button type="submit" className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm font-semibold">Save Ironing Entry</button>
+        </div>
+        {lastIronMsg && (
+          <div className="flex gap-2 pt-2">
+            <button type="button" onClick={() => openWhatsApp(lastIronMsg.phone, lastIronMsg.msg)} className="text-xs px-3 py-1.5 bg-emerald-600 text-white rounded-lg flex items-center gap-1"><MessageCircle className="w-3.5 h-3.5" /> WhatsApp Again</button>
+            <button type="button" onClick={() => openSms(lastIronMsg.phone, lastIronMsg.msg)} className="text-xs px-3 py-1.5 bg-blue-600 text-white rounded-lg flex items-center gap-1"><MessageSquare className="w-3.5 h-3.5" /> Send SMS</button>
+          </div>
+        )}
+      </form>
+    </div>
+  );
+}
+
+function ServicesView({ state, cardClass }) {
+  const milkProvider = state.providers.find((p) => p.service === 'Milk');
+  const ironProvider = state.providers.find((p) => p.service === 'Ironing');
+  return (
+    <div className="space-y-6">
+      <h1 className="text-2xl font-bold">Services Statement</h1>
+      <div className={`p-5 rounded-2xl border overflow-x-auto ${cardClass}`}>
+        <h2 className="font-bold mb-3">Milk Tracker</h2>
+        <table className="w-full text-sm text-left">
+          <thead className="border-b border-slate-200/30 text-slate-500">
+            <tr><th className="py-2">Date</th><th>Slot</th><th>Type</th><th>Qty</th><th>Rate</th><th>Amount</th><th>Status</th><th>Notify</th></tr>
+          </thead>
+          <tbody>
+            {state.milkEntries.map((m) => {
+              const amt = m.status === 'Missed' ? 0 : m.qty * m.rate;
+              const msg = `Milk (${m.date} ${m.slot}): ${m.qty}L ${m.type}, ${m.status}, ₹${amt}`;
+              return (
+                <tr key={m.id} className="border-b border-slate-200/20">
+                  <td className="py-2">{m.date}</td><td>{m.slot}</td><td>{m.type}</td><td>{m.qty} L</td><td>₹{m.rate}</td><td className="font-semibold">₹{amt}</td><td>{m.status}</td>
+                  <td className="flex gap-1 py-2">
+                    <button onClick={() => openWhatsApp(milkProvider?.phone, msg)} className="p-1.5 bg-emerald-600 text-white rounded"><MessageCircle className="w-3.5 h-3.5" /></button>
+                    <button onClick={() => openSms(milkProvider?.phone, msg)} className="p-1.5 bg-blue-600 text-white rounded"><MessageSquare className="w-3.5 h-3.5" /></button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div className={`p-5 rounded-2xl border overflow-x-auto ${cardClass}`}>
+        <h2 className="font-bold mb-3">Ironing / Press Tracker</h2>
+        <table className="w-full text-sm text-left">
+          <thead className="border-b border-slate-200/30 text-slate-500">
+            <tr><th className="py-2">Date</th><th>Category</th><th>Given</th><th>Returned</th><th>Pending</th><th>Amount</th><th>Notify</th></tr>
+          </thead>
+          <tbody>
+            {state.ironingEntries.map((i) => {
+              const pending = Math.max(0, i.given - i.returned);
+              const amt = i.given * i.rate;
+              const msg = `Ironing (${i.date}): ${i.category} Given ${i.given}, Pending ${pending}, ₹${amt}`;
+              return (
+                <tr key={i.id} className="border-b border-slate-200/20">
+                  <td className="py-2">{i.date}</td><td>{i.category}</td><td>{i.given}</td><td>{i.returned}</td><td className="text-amber-500 font-semibold">{pending}</td><td className="font-semibold">₹{amt}</td>
+                  <td className="flex gap-1 py-2">
+                    <button onClick={() => openWhatsApp(ironProvider?.phone, msg)} className="p-1.5 bg-emerald-600 text-white rounded"><MessageCircle className="w-3.5 h-3.5" /></button>
+                    <button onClick={() => openSms(ironProvider?.phone, msg)} className="p-1.5 bg-blue-600 text-white rounded"><MessageSquare className="w-3.5 h-3.5" /></button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function ProvidersView({ state, setState, stats, cardClass, showToast }) {
+  const [editingId, setEditingId] = useState(null);
+  const [editPhone, setEditPhone] = useState('');
+  const [editUpi, setEditUpi] = useState('');
+  const [payingId, setPayingId] = useState(null);
+  const [payAmt, setPayAmt] = useState('');
+
+  const visible = state.providers.filter((p) => p.mode === state.mode);
+
+  return (
+    <div className="space-y-6">
+      <h1 className="text-2xl font-bold">Service Providers</h1>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {visible.map((p) => {
+          const due = Math.max(0, stats.providerExpense(p) - stats.providerPaid(p.id));
+          return (
+            <div key={p.id} className={`p-5 rounded-2xl border space-y-3 ${cardClass}`}>
+              <div className="flex justify-between items-start">
+                <div>
+                  <h3 className="font-bold text-lg">{p.name}</h3>
+                  <span className="text-xs px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 font-medium">{p.service}</span>
+                </div>
+                <div className="text-right">
+                  <p className="text-xs text-slate-500">Outstanding</p>
+                  <p className={`font-bold ${due > 0 ? 'text-rose-500' : 'text-emerald-500'}`}>{formatINR(due)}</p>
+                </div>
+              </div>
+
+              {editingId === p.id ? (
+                <div className="space-y-2">
+                  <input value={editPhone} onChange={(e) => setEditPhone(e.target.value)} placeholder="Phone" className="w-full border rounded-lg p-2 text-sm text-slate-900" />
+                  <input value={editUpi} onChange={(e) => setEditUpi(e.target.value)} placeholder="UPI ID (e.g. name@upi)" className="w-full border rounded-lg p-2 text-sm text-slate-900" />
+                  <button
+                    onClick={() => {
+                      setState((s) => ({
+                        ...s,
+                        providers: s.providers.map((item) => item.id === p.id ? { ...item, phone: editPhone, upiId: editUpi } : item),
+                      }));
+                      setEditingId(null);
+                      showToast('Vendor details saved');
+                    }}
+                    className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-semibold"
+                  >
+                    Save
+                  </button>
+                </div>
+              ) : (
+                <div className="text-sm text-slate-500 flex items-center justify-between">
+                  <div>
+                    <p className="flex items-center gap-1.5"><Phone className="w-3.5 h-3.5" /> {p.phone || 'No phone'}</p>
+                    <p className="text-xs mt-0.5">UPI: {p.upiId || 'Not set'}</p>
+                  </div>
+                  <button onClick={() => { setEditingId(p.id); setEditPhone(p.phone || ''); setEditUpi(p.upiId || ''); }} className="p-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200"><Edit3 className="w-4 h-4" /></button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2 pt-2">
+                <button
+                  onClick={() => openUpiPayment({ upiId: p.upiId, name: p.name, amount: due || p.rate, note: `DailyTrack - ${p.service}` })}
+                  className="px-3 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-semibold"
+                >
+                  Pay via BHIM / UPI
+                </button>
+                <button
+                  onClick={() => { setPayingId(payingId === p.id ? null : p.id); setPayAmt(String(due || p.rate)); }}
+                  className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-semibold"
+                >
+                  Record Payment
+                </button>
+              </div>
+
+              {payingId === p.id && (
+                <div className="flex gap-2 pt-2">
+                  <input type="number" value={payAmt} onChange={(e) => setPayAmt(e.target.value)} className="border rounded-lg p-1.5 text-sm w-28 text-slate-900" />
+                  <button
+                    onClick={() => {
+                      const amt = Number(payAmt);
+                      if (!amt) return;
+                      setState((s) => ({
+                        ...s,
+                        payments: [{ id: `pay_${Date.now()}`, mode: s.mode, date: todayStr(), providerId: p.id, amount: amt, method: 'UPI', ref: `UPI-${Date.now().toString().slice(-6)}`, note: 'Quick pay' }, ...s.payments],
+                      }));
+                      setPayingId(null);
+                      showToast(`Paid ₹${amt} to ${p.name}`);
+                    }}
+                    className="px-3 py-1.5 bg-slate-900 text-white rounded-lg text-xs font-semibold"
+                  >
+                    Confirm
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function OfficeOrdersView({ state, setState, cardClass, showToast }) {
+  const [form, setForm] = useState({ item: 'Tea', qty: 10, rate: 12, department: 'Engineering', note: '' });
+
+  const handleAdd = (e) => {
+    e.preventDefault();
+    const order = { ...form, id: `o_${Date.now()}`, date: todayStr(), qty: Number(form.qty), rate: Number(form.rate), providerId: 'p4' };
+    setState((s) => ({ ...s, officeOrders: [order, ...s.officeOrders] }));
+    showToast('Order added!');
+  };
+
+  return (
+    <div className="space-y-6">
+      <h1 className="text-2xl font-bold">Office Tea & Coffee Orders</h1>
+      <form onSubmit={handleAdd} className={`p-5 rounded-2xl border grid grid-cols-2 md:grid-cols-6 gap-3 items-end ${cardClass}`}>
+        <div>
+          <label className="block text-xs font-medium text-slate-500 mb-1">Item</label>
+          <select value={form.item} onChange={(e) => setForm({ ...form, item: e.target.value })} className="w-full border rounded-lg p-2 text-sm text-slate-900">
+            <option>Tea</option><option>Coffee</option><option>Green Tea</option><option>Snacks</option>
+          </select>
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-slate-500 mb-1">Quantity (Cups)</label>
+          <input type="number" value={form.qty} onChange={(e) => setForm({ ...form, qty: e.target.value })} className="w-full border rounded-lg p-2 text-sm text-slate-900" />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-slate-500 mb-1">Rate (₹/cup)</label>
+          <input type="number" value={form.rate} onChange={(e) => setForm({ ...form, rate: e.target.value })} className="w-full border rounded-lg p-2 text-sm text-slate-900" />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-slate-500 mb-1">Department</label>
+          <input value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })} className="w-full border rounded-lg p-2 text-sm text-slate-900" />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-slate-500 mb-1">Meeting / Note</label>
+          <input value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} className="w-full border rounded-lg p-2 text-sm text-slate-900" />
+        </div>
+        <button type="submit" className="py-2 bg-blue-600 text-white rounded-xl text-sm font-semibold">Add Order</button>
+      </form>
+
+      <div className={`p-5 rounded-2xl border overflow-x-auto ${cardClass}`}>
+        <table className="w-full text-sm text-left">
+          <thead className="border-b border-slate-200/30 text-slate-500">
+            <tr><th className="py-2">Date</th><th>Item</th><th>Qty</th><th>Rate</th><th>Amount</th><th>Department</th></tr>
+          </thead>
+          <tbody>
+            {state.officeOrders.map((o) => (
+              <tr key={o.id} className="border-b border-slate-200/20">
+                <td className="py-2">{o.date}</td><td>{o.item}</td><td>{o.qty}</td><td>₹{o.rate}</td><td className="font-semibold">₹{o.qty * o.rate}</td><td>{o.department}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function UtilityBillsView({ state, setState, cardClass, showToast }) {
+  const bills = state.utilityBills.filter((b) => b.mode === state.mode);
+  return (
+    <div className="space-y-6">
+      <h1 className="text-2xl font-bold">Utility Bills</h1>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {bills.map((b) => (
+          <div key={b.id} className={`p-5 rounded-2xl border flex justify-between items-center ${cardClass}`}>
+            <div>
+              <h3 className="font-bold">{b.category}</h3>
+              <p className="text-xs text-slate-500">{b.provider} • Due {b.dueDate}</p>
+            </div>
+            <div className="text-right">
+              <p className="font-bold text-lg">{formatINR(b.amount)}</p>
+              {b.status === 'Paid' ? (
+                <span className="text-xs text-emerald-500 font-semibold">Paid</span>
+              ) : (
+                <button
+                  onClick={() => {
+                    setState((s) => ({ ...s, utilityBills: s.utilityBills.map((x) => x.id === b.id ? { ...x, status: 'Paid' } : x) }));
+                    showToast(`${b.category} bill marked paid`);
+                  }}
+                  className="text-xs px-3 py-1 bg-blue-600 text-white rounded-lg font-semibold mt-1"
+                >
+                  Mark Paid
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function PaymentsView({ state, setState, cardClass, showToast }) {
+  const [providerId, setProviderId] = useState(state.providers[0]?.id || 'p1');
+  const [amount, setAmount] = useState('');
+  const [method, setMethod] = useState('UPI');
+
+  const handlePay = (e) => {
+    e.preventDefault();
+    if (!amount) return;
+    const p = state.providers.find((x) => x.id === providerId);
+    const ref = `${method}-${Date.now().toString().slice(-6)}`;
+    setState((s) => ({
+      ...s,
+      payments: [{ id: `pay_${Date.now()}`, mode: s.mode, date: todayStr(), providerId, amount: Number(amount), method, ref, note: 'Ledger payment' }, ...s.payments],
+    }));
+    const msg = `Payment Confirmed: ₹${amount} via ${method} (Ref: ${ref}) to ${p?.name || 'Vendor'}`;
+    openWhatsApp(p?.phone, msg);
+    setAmount('');
+    showToast('Payment recorded!');
+  };
+
+  return (
+    <div className="space-y-6">
+      <h1 className="text-2xl font-bold">Payments Ledger</h1>
+      <form onSubmit={handlePay} className={`p-5 rounded-2xl border grid grid-cols-1 md:grid-cols-4 gap-3 ${cardClass}`}>
+        <select value={providerId} onChange={(e) => setProviderId(e.target.value)} className="border rounded-lg p-2 text-sm text-slate-900">
+          {state.providers.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.service})</option>)}
+        </select>
+        <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Amount (₹)" className="border rounded-lg p-2 text-sm text-slate-900" />
+        <select value={method} onChange={(e) => setMethod(e.target.value)} className="border rounded-lg p-2 text-sm text-slate-900">
+          <option>UPI</option><option>Cash</option><option>Bank Transfer</option>
+        </select>
+        <button type="submit" className="py-2 bg-emerald-600 text-white rounded-xl text-sm font-semibold">Record & Notify</button>
+      </form>
+
+      <div className={`p-5 rounded-2xl border overflow-x-auto ${cardClass}`}>
+        <table className="w-full text-sm text-left">
+          <thead className="border-b border-slate-200/30 text-slate-500">
+            <tr><th className="py-2">Date</th><th>Provider</th><th>Method</th><th>Ref</th><th>Amount</th><th>Notify</th></tr>
+          </thead>
+          <tbody>
+            {state.payments.map((pay) => {
+              const p = state.providers.find((x) => x.id === pay.providerId);
+              const msg = `Payment Confirmed: ₹${pay.amount} via ${pay.method} (Ref: ${pay.ref})`;
+              return (
+                <tr key={pay.id} className="border-b border-slate-200/20">
+                  <td className="py-2">{pay.date}</td><td>{p?.name || pay.providerId}</td><td>{pay.method}</td><td>{pay.ref}</td><td className="font-semibold text-emerald-500">{formatINR(pay.amount)}</td>
+                  <td className="flex gap-1 py-2">
+                    <button onClick={() => openWhatsApp(p?.phone, msg)} className="p-1.5 bg-emerald-600 text-white rounded"><MessageCircle className="w-3.5 h-3.5" /></button>
+                    <button onClick={() => openSms(p?.phone, msg)} className="p-1.5 bg-blue-600 text-white rounded"><MessageSquare className="w-3.5 h-3.5" /></button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function ReportsView({ stats, cardClass }) {
+  const data = [
+    { name: 'Milk', value: stats.milkTotal },
+    { name: 'Ironing', value: stats.ironingTotal },
+    { name: 'Office Tea', value: stats.officeTeaTotal },
+  ];
+  return (
+    <div className="space-y-6">
+      <h1 className="text-2xl font-bold">Reports & Analytics</h1>
+      <div className={`p-5 rounded-2xl border h-80 ${cardClass}`}>
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={data}>
+            <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+            <XAxis dataKey="name" />
+            <YAxis />
+            <Tooltip />
+            <Bar dataKey="value" fill="#3b82f6" radius={[6, 6, 0, 0]} />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+}

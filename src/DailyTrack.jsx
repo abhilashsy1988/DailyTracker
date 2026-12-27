@@ -15,6 +15,16 @@ const DEFAULT_STATE = {
   mode: 'household',
   darkMode: false,
   budgets: { householdMonthly: 15000, officeMonthly: 25000, officeTeaDaily: 600 },
+  subscription: {
+    plan: 'free',
+    priceInr: 10,
+    billingCycle: 'monthly',
+    status: 'inactive',
+    startedAt: null,
+    renewsAt: null,
+    merchantUpiId: 'yourmerchant@upi',
+    lastRef: '',
+  },
   providers: [
     { id: 'p1', mode: 'household', name: 'Ramesh Dairy', service: 'Milk', phone: '9876543210', upiId: 'rameshdairy@upi', rate: 60, active: true },
     { id: 'p2', mode: 'household', name: 'Mohan Ironing', service: 'Ironing', phone: '9876543211', upiId: 'mohanironing@upi', rate: 8, active: true },
@@ -271,19 +281,7 @@ export default function DailyTrack() {
         )}
 
         {activeTab === 'settings' && (
-          <div className={`p-6 rounded-2xl border max-w-xl space-y-4 ${cardClass}`}>
-            <h2 className="text-lg font-bold">Settings & Reset</h2>
-            <p className="text-sm text-slate-500">All data is stored locally in your browser via localStorage.</p>
-            <button
-              onClick={() => {
-                setState(DEFAULT_STATE);
-                showToast('Demo data restored');
-              }}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-600 text-white text-sm font-medium hover:bg-rose-700"
-            >
-              <RotateCcw className="w-4 h-4" /> Reset to Default Demo Data
-            </button>
-          </div>
+          <SettingsView state={state} setState={setState} DEFAULT_STATE={DEFAULT_STATE} cardClass={cardClass} showToast={showToast} />
         )}
       </main>
     </div>
@@ -395,6 +393,38 @@ function DailyEntriesView({ state, setState, cardClass, showToast }) {
             <button type="button" onClick={() => openSms(lastIronMsg.phone, lastIronMsg.msg)} className="text-xs px-3 py-1.5 bg-blue-600 text-white rounded-lg flex items-center gap-1"><MessageSquare className="w-3.5 h-3.5" /> Send SMS</button>
           </div>
         )}
+
+        {/* Cloth Pickup Intimation */}
+        <div className="pt-3 border-t border-slate-200/30 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide">Cloth Pickup Intimation</p>
+            <p className="text-xs text-slate-400">Notify {ironProvider?.name || 'ironing vendor'} to come pick up clothes for ironing</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const msg = `Hi ${ironProvider?.name || 'Sir'}, please come to pick up clothes for ironing today (${iron.date}). Approx ${iron.given} ${iron.category}(s). Thank you!`;
+                openWhatsApp(ironProvider?.phone, msg);
+                showToast('Opening WhatsApp pickup request');
+              }}
+              className="text-xs px-3 py-1.5 bg-emerald-600 text-white rounded-lg flex items-center gap-1 font-semibold"
+            >
+              <MessageCircle className="w-3.5 h-3.5" /> Pickup WhatsApp
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const msg = `Hi ${ironProvider?.name || 'Sir'}, please come to pick up clothes for ironing today (${iron.date}). Approx ${iron.given} ${iron.category}(s). Thank you!`;
+                openSms(ironProvider?.phone, msg);
+                showToast('Opening SMS pickup request');
+              }}
+              className="text-xs px-3 py-1.5 bg-blue-600 text-white rounded-lg flex items-center gap-1 font-semibold"
+            >
+              <MessageSquare className="w-3.5 h-3.5" /> Pickup SMS
+            </button>
+          </div>
+        </div>
       </form>
     </div>
   );
@@ -430,7 +460,23 @@ function ServicesView({ state, cardClass }) {
         </table>
       </div>
       <div className={`p-5 rounded-2xl border overflow-x-auto ${cardClass}`}>
-        <h2 className="font-bold mb-3">Ironing / Press Tracker</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h2 className="font-bold">Ironing / Press Tracker</h2>
+          <div className="flex gap-2">
+            <button
+              onClick={() => openWhatsApp(ironProvider?.phone, `Hi ${ironProvider?.name || 'Sir'}, please come to pick up clothes for ironing today (${todayStr()}). Thank you!`)}
+              className="text-xs px-2.5 py-1.5 bg-emerald-600 text-white rounded-lg flex items-center gap-1 font-semibold"
+            >
+              <MessageCircle className="w-3.5 h-3.5" /> Request Pickup (WA)
+            </button>
+            <button
+              onClick={() => openSms(ironProvider?.phone, `Hi ${ironProvider?.name || 'Sir'}, please come to pick up clothes for ironing today (${todayStr()}). Thank you!`)}
+              className="text-xs px-2.5 py-1.5 bg-blue-600 text-white rounded-lg flex items-center gap-1 font-semibold"
+            >
+              <MessageSquare className="w-3.5 h-3.5" /> Request Pickup (SMS)
+            </button>
+          </div>
+        </div>
         <table className="w-full text-sm text-left">
           <thead className="border-b border-slate-200/30 text-slate-500">
             <tr><th className="py-2">Date</th><th>Category</th><th>Given</th><th>Returned</th><th>Pending</th><th>Amount</th><th>Notify</th></tr>
@@ -727,6 +773,188 @@ function ReportsView({ stats, cardClass }) {
             <Bar dataKey="value" fill="#3b82f6" radius={[6, 6, 0, 0]} />
           </BarChart>
         </ResponsiveContainer>
+      </div>
+    </div>
+  );
+}
+
+function SettingsView({ state, setState, DEFAULT_STATE, cardClass, showToast }) {
+  const sub = state.subscription || {
+    plan: 'free',
+    priceInr: 10,
+    billingCycle: 'monthly',
+    status: 'inactive',
+    startedAt: null,
+    renewsAt: null,
+    merchantUpiId: 'yourmerchant@upi',
+    lastRef: '',
+  };
+  const [merchantUpi, setMerchantUpi] = useState(sub.merchantUpiId || '');
+  const [txnRef, setTxnRef] = useState('');
+  const isPro = sub.plan === 'pro' && sub.status === 'active';
+
+  const activatePro = (e) => {
+    e.preventDefault();
+    const now = new Date();
+    const nextMonth = new Date(now);
+    nextMonth.setMonth(nextMonth.getMonth() + 1);
+    const ref = txnRef.trim() || `SUB-${Date.now().toString().slice(-6)}`;
+    setState((s) => ({
+      ...s,
+      subscription: {
+        ...sub,
+        plan: 'pro',
+        priceInr: 10,
+        billingCycle: 'monthly',
+        status: 'active',
+        startedAt: now.toISOString().split('T')[0],
+        renewsAt: nextMonth.toISOString().split('T')[0],
+        merchantUpiId: merchantUpi.trim() || sub.merchantUpiId,
+        lastRef: ref,
+      },
+    }));
+    setTxnRef('');
+    showToast('Pro Plan (₹10/month) activated!');
+  };
+
+  const cancelPro = () => {
+    setState((s) => ({
+      ...s,
+      subscription: {
+        ...sub,
+        plan: 'free',
+        status: 'inactive',
+      },
+    }));
+    showToast('Subscription switched back to Free Plan');
+  };
+
+  return (
+    <div className="space-y-6 max-w-3xl">
+      <div>
+        <h1 className="text-2xl font-bold">Settings & Subscription</h1>
+        <p className="text-sm text-slate-500">Manage your DailyTrack plan, UPI billing, and local data</p>
+      </div>
+
+      {/* Subscription Plan Card */}
+      <div className={`p-6 rounded-2xl border space-y-5 ${cardClass}`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold flex items-center gap-2">
+              <IndianRupee className="w-5 h-5 text-blue-600" /> Subscription Plan
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">Simple monthly pricing for Household & Office tracking</p>
+          </div>
+          <span className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide ${
+            isPro ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-700'
+          }`}>
+            {isPro ? 'Pro Active • ₹10/mo' : 'Free Plan'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className={`p-4 rounded-xl border ${!isPro ? 'border-blue-500 ring-1 ring-blue-500/30' : 'border-slate-200/40'}`}>
+            <p className="font-bold text-base">Free</p>
+            <p className="text-2xl font-bold mt-1">₹0 <span className="text-xs font-normal text-slate-500">/ month</span></p>
+            <ul className="text-xs text-slate-500 space-y-1 mt-3">
+              <li>• 1 Household workspace</li>
+              <li>• Up to 5 service providers</li>
+              <li>• Basic daily tracking</li>
+            </ul>
+          </div>
+
+          <div className={`p-4 rounded-xl border ${isPro ? 'border-emerald-500 ring-1 ring-emerald-500/30' : 'border-blue-500/60'}`}>
+            <div className="flex items-center justify-between">
+              <p className="font-bold text-base">Pro</p>
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-600 text-white font-semibold">Recommended</span>
+            </div>
+            <p className="text-2xl font-bold mt-1 text-blue-600">₹10 <span className="text-xs font-normal text-slate-500">/ month</span></p>
+            <ul className="text-xs text-slate-500 space-y-1 mt-3">
+              <li>• Unlimited providers & entries</li>
+              <li>• Household + Office modes</li>
+              <li>• WhatsApp, SMS & UPI reminders</li>
+              <li>• Monthly reports & analytics</li>
+            </ul>
+          </div>
+        </div>
+
+        {isPro ? (
+          <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-sm">
+              <p className="font-semibold text-emerald-600">Your Pro Subscription is Active</p>
+              <p className="text-xs text-slate-500">
+                Started: {sub.startedAt} • Next renewal: {sub.renewsAt} • Ref: {sub.lastRef || 'N/A'}
+              </p>
+            </div>
+            <button
+              onClick={cancelPro}
+              className="px-3 py-1.5 rounded-lg bg-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-300"
+            >
+              Switch to Free
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={activatePro} className="space-y-3 pt-2 border-t border-slate-200/30">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">Merchant UPI ID (to receive ₹10)</label>
+                <input
+                  value={merchantUpi}
+                  onChange={(e) => setMerchantUpi(e.target.value)}
+                  placeholder="yourmerchant@upi"
+                  className="w-full border rounded-lg p-2 text-sm text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">UPI Payment Ref / UTR (optional)</label>
+                <input
+                  value={txnRef}
+                  onChange={(e) => setTxnRef(e.target.value)}
+                  placeholder="e.g. 436123456789"
+                  className="w-full border rounded-lg p-2 text-sm text-slate-900"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => openUpiPayment({
+                  upiId: merchantUpi,
+                  name: 'DailyTrack Pro',
+                  amount: 10,
+                  note: 'DailyTrack Pro Monthly Subscription',
+                })}
+                className="px-4 py-2 bg-blue-600 text-white rounded-xl text-sm font-semibold hover:bg-blue-700"
+              >
+                Pay ₹10 via BHIM / UPI
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-sm font-semibold hover:bg-emerald-700"
+              >
+                Confirm & Activate ₹10/mo Plan
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Note: This uses a client-side UPI deep link and localStorage activation. For automatic payment verification in production, connect Razorpay Subscriptions or a backend webhook.
+            </p>
+          </form>
+        )}
+      </div>
+
+      {/* Reset Data Card */}
+      <div className={`p-6 rounded-2xl border space-y-4 ${cardClass}`}>
+        <h2 className="text-lg font-bold">Data & Reset</h2>
+        <p className="text-sm text-slate-500">All data is stored locally in your browser via localStorage.</p>
+        <button
+          onClick={() => {
+            setState(DEFAULT_STATE);
+            showToast('Demo data restored');
+          }}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-600 text-white text-sm font-medium hover:bg-rose-700"
+        >
+          <RotateCcw className="w-4 h-4" /> Reset to Default Demo Data
+        </button>
       </div>
     </div>
   );

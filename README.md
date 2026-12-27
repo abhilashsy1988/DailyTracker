@@ -36,3 +36,13 @@ git branch -M main
 git remote add origin https://github.com/YOUR_USERNAME/dailytrack.git
 git push -u origin main
 ```
+
+
+## Download Android APK (Built Automatically by GitHub Actions)
+
+Every push to `main` (or manual run in **Actions → Build Android APK → Run workflow**) compiles a ready-to-install Android APK:
+
+1. Open your repository on **GitHub**.
+2. Go to the **Actions** tab and click the latest **Build Android APK** run.
+3. Under **Artifacts**, download **`DailyTrack-debug-apk`**.
+4. Unzip it on your phone/computer and install **`app-debug.apk`**.

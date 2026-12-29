@@ -1,5 +1,13 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { RecaptchaVerifier, signInWithPhoneNumber } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  updateProfile,
+  sendPasswordResetEmail,
+  signOut,
+} from 'firebase/auth';
 import { auth, isFirebaseConfigured } from './firebase.js';
 import {
   LayoutDashboard, PlusCircle, Milk, Shirt, Users, Coffee, Receipt,
@@ -14,7 +22,7 @@ import {
 const STORAGE_KEY = 'dailytrack_state_v1';
 
 const DEFAULT_STATE = {
-  auth: { isLoggedIn: false, name: '', phone: '' },
+  auth: { isLoggedIn: false, name: '', email: '', phone: '', provider: '' },
   mode: 'household',
   darkMode: false,
   budgets: { householdMonthly: 15000, officeMonthly: 25000, officeTeaDaily: 600 },
@@ -168,10 +176,10 @@ export default function DailyTrack() {
       <LoginView
         isDark={isDark}
         onToggleDark={() => setState((s) => ({ ...s, darkMode: !s.darkMode }))}
-        onLogin={({ name, phone }) => {
+        onLogin={({ name, email, phone, provider }) => {
           setState((s) => ({
             ...s,
-            auth: { isLoggedIn: true, name: name || 'User', phone },
+            auth: { isLoggedIn: true, name: name || 'User', email: email || '', phone: phone || '', provider: provider || 'email' },
           }));
           showToast(`Welcome, ${name || 'User'}!`);
         }}
@@ -239,11 +247,14 @@ export default function DailyTrack() {
         <div className="p-3 border-t border-slate-200/20 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <p className="text-xs font-semibold truncate">{state.auth?.name || 'User'}</p>
-            <p className="text-[11px] text-slate-500 truncate">+91 {state.auth?.phone || ''}</p>
+            <p className="text-[11px] text-slate-500 truncate">{state.auth?.email || (state.auth?.phone ? `+91 ${state.auth.phone}` : '')}</p>
           </div>
           <button
-            onClick={() => {
-              setState((s) => ({ ...s, auth: { isLoggedIn: false, name: '', phone: '' } }));
+            onClick={async () => {
+              try {
+                if (auth) await signOut(auth);
+              } catch {}
+              setState((s) => ({ ...s, auth: { isLoggedIn: false, name: '', email: '', phone: '', provider: '' } }));
               showToast('Logged out successfully');
             }}
             title="Logout"
@@ -998,95 +1009,97 @@ function SettingsView({ state, setState, DEFAULT_STATE, cardClass, showToast }) 
 }
 
 function LoginView({ isDark, onToggleDark, onLogin }) {
+  const [authMode, setAuthMode] = useState('login'); // 'login' | 'signup'
   const [name, setName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [otpInput, setOtpInput] = useState('');
-  const [generatedOtp, setGeneratedOtp] = useState('');
-  const [confirmationResult, setConfirmationResult] = useState(null);
-  const [sending, setSending] = useState(false);
-  const [verifying, setVerifying] = useState(false);
-  const [step, setStep] = useState('phone'); // 'phone' | 'otp'
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
-  const [timer, setTimer] = useState(0);
+  const [info, setInfo] = useState('');
 
-  useEffect(() => {
-    if (timer <= 0) return;
-    const id = setInterval(() => setTimer((t) => Math.max(0, t - 1)), 1000);
-    return () => clearInterval(id);
-  }, [timer]);
-
-  const setupRecaptcha = () => {
-    if (!window.recaptchaVerifier && auth) {
-      window.recaptchaVerifier = new RecaptchaVerifier(auth, 'recaptcha-container', {
-        size: 'invisible',
-      });
-    }
-    return window.recaptchaVerifier;
-  };
-
-  const sendOtp = async (e) => {
-    if (e) e.preventDefault();
-    const cleanPhone = phone.replace(/\D/g, '');
-    if (cleanPhone.length !== 10) {
-      setError('Please enter a valid 10-digit mobile number.');
+  const handleGoogleSignIn = async () => {
+    setError('');
+    setInfo('');
+    if (!isFirebaseConfigured || !auth) {
+      setError('Firebase is not configured.');
       return;
     }
-
-    setError('');
-    setSending(true);
-
+    setGoogleLoading(true);
     try {
-      if (isFirebaseConfigured && auth) {
-        const appVerifier = setupRecaptcha();
-        const result = await signInWithPhoneNumber(auth, `+91${cleanPhone}`, appVerifier);
-        setConfirmationResult(result);
-        setGeneratedOtp('');
-      } else {
-        // Fallback demo mode until Firebase keys are added
-        const code = String(Math.floor(100000 + Math.random() * 900000));
-        setGeneratedOtp(code);
-        setConfirmationResult(null);
-      }
-      setOtpInput('');
-      setStep('otp');
-      setTimer(30);
+      const provider = new GoogleAuthProvider();
+      const result = await signInWithPopup(auth, provider);
+      const user = result.user;
+      onLogin({
+        name: user.displayName || user.email?.split('@')[0] || 'User',
+        email: user.email || '',
+        phone: user.phoneNumber || '',
+        provider: 'google',
+      });
     } catch (err) {
-      setError(err?.message || 'Failed to send OTP. Please check your Firebase configuration.');
-      if (window.recaptchaVerifier) {
-        try {
-          window.recaptchaVerifier.clear();
-          window.recaptchaVerifier = null;
-        } catch {}
-      }
+      setError(err?.message || 'Google Sign-In failed. Please try again.');
     } finally {
-      setSending(false);
+      setGoogleLoading(false);
     }
   };
 
-  const verifyOtp = async (e) => {
+  const handleEmailAuth = async (e) => {
     e.preventDefault();
     setError('');
-    setVerifying(true);
+    setInfo('');
+    if (!isFirebaseConfigured || !auth) {
+      setError('Firebase is not configured.');
+      return;
+    }
+    if (!email.trim() || password.length < 6) {
+      setError('Please enter a valid email and a password of at least 6 characters.');
+      return;
+    }
+    setLoading(true);
     try {
-      if (confirmationResult) {
-        await confirmationResult.confirm(otpInput.trim());
-      } else if (otpInput.trim() !== generatedOtp) {
-        setError('Invalid OTP. Please enter the 6-digit code shown above.');
-        setVerifying(false);
-        return;
+      if (authMode === 'signup') {
+        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        if (name.trim()) {
+          await updateProfile(cred.user, { displayName: name.trim() });
+        }
+        onLogin({
+          name: name.trim() || cred.user.email?.split('@')[0] || 'User',
+          email: cred.user.email || email.trim(),
+          provider: 'email',
+        });
+      } else {
+        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        onLogin({
+          name: cred.user.displayName || cred.user.email?.split('@')[0] || 'User',
+          email: cred.user.email || email.trim(),
+          provider: 'email',
+        });
       }
-      onLogin({ name: name.trim() || 'DailyTrack User', phone: phone.replace(/\D/g, '') });
     } catch (err) {
-      setError(err?.message || 'Invalid OTP code. Please try again.');
+      setError(err?.message || 'Authentication failed. Please check your details.');
     } finally {
-      setVerifying(false);
+      setLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setError('');
+    setInfo('');
+    if (!email.trim()) {
+      setError('Enter your email address above first, then click Forgot password.');
+      return;
+    }
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      setInfo(`Password reset link sent to ${email.trim()}.`);
+    } catch (err) {
+      setError(err?.message || 'Could not send reset email.');
     }
   };
 
   return (
     <div className={`min-h-screen flex items-center justify-center p-4 ${isDark ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
-      <div id="recaptcha-container" />
-      <div className={`w-full max-w-md rounded-2xl border p-6 md:p-8 shadow-xl space-y-6 ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
+      <div className={`w-full max-w-md rounded-2xl border p-6 md:p-8 shadow-xl space-y-5 ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 font-bold text-xl text-blue-600">
             <Wallet className="w-7 h-7" />
@@ -1102,11 +1115,11 @@ function LoginView({ isDark, onToggleDark, onLogin }) {
         </div>
 
         <div>
-          <h1 className="text-2xl font-bold">Sign in with OTP</h1>
+          <h1 className="text-2xl font-bold">
+            {authMode === 'login' ? 'Welcome back' : 'Create your account'}
+          </h1>
           <p className="text-sm text-slate-500 mt-1">
-            {step === 'phone'
-              ? 'Enter your mobile number to receive a 6-digit verification code.'
-              : `Enter the 6-digit OTP sent to +91 ${phone.replace(/\D/g, '')}.`}
+            Sign in free with Google or Email — no SMS fees.
           </p>
         </div>
 
@@ -1117,97 +1130,111 @@ function LoginView({ isDark, onToggleDark, onLogin }) {
           </div>
         )}
 
-        {step === 'phone' ? (
-          <form onSubmit={sendOtp} className="space-y-4">
+        {info && (
+          <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 text-xs font-medium flex items-center gap-2">
+            <Check className="w-4 h-4 flex-shrink-0" />
+            <span>{info}</span>
+          </div>
+        )}
+
+        {/* Google Sign-In Button */}
+        <button
+          type="button"
+          onClick={handleGoogleSignIn}
+          disabled={googleLoading}
+          className={`w-full py-2.5 px-4 rounded-xl border font-semibold text-sm flex items-center justify-center gap-2.5 transition disabled:opacity-60 ${
+            isDark
+              ? 'bg-slate-700 border-slate-600 text-white hover:bg-slate-600'
+              : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
+          }`}
+        >
+          <svg className="w-4 h-4" viewBox="0 0 24 24">
+            <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+            <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+            <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
+            <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
+          </svg>
+          <span>{googleLoading ? 'Connecting...' : 'Continue with Google'}</span>
+        </button>
+
+        <div className="flex items-center gap-3 text-xs text-slate-400">
+          <div className="flex-1 h-px bg-slate-200/40" />
+          <span>OR</span>
+          <div className="flex-1 h-px bg-slate-200/40" />
+        </div>
+
+        {/* Email / Password Form */}
+        <form onSubmit={handleEmailAuth} className="space-y-3.5">
+          {authMode === 'signup' && (
             <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">Your Name (optional)</label>
+              <label className="block text-xs font-medium text-slate-500 mb-1">Full Name</label>
               <input
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Abhilash"
-                className="w-full border rounded-xl p-3 text-sm text-slate-900"
+                className="w-full border rounded-xl p-2.5 text-sm text-slate-900"
               />
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">Mobile Number</label>
-              <div className="flex">
-                <span className="inline-flex items-center px-3 rounded-l-xl border border-r-0 bg-slate-100 text-slate-600 text-sm font-medium">+91</span>
-                <input
-                  type="tel"
-                  maxLength={10}
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))}
-                  placeholder="9876543210"
-                  required
-                  className="w-full border rounded-r-xl p-3 text-sm text-slate-900"
-                />
-              </div>
+          )}
+          <div>
+            <label className="block text-xs font-medium text-slate-500 mb-1">Email Address</label>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+              required
+              className="w-full border rounded-xl p-2.5 text-sm text-slate-900"
+            />
+          </div>
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-medium text-slate-500">Password</label>
+              {authMode === 'login' && (
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  className="text-[11px] text-blue-600 hover:underline font-medium"
+                >
+                  Forgot password?
+                </button>
+              )}
             </div>
-            <button
-              type="submit"
-              disabled={sending}
-              className="w-full py-3 bg-blue-600 text-white rounded-xl text-sm font-semibold hover:bg-blue-700 disabled:opacity-60 transition"
-            >
-              {sending ? 'Sending OTP...' : 'Get OTP'}
-            </button>
-          </form>
-        ) : (
-          <form onSubmit={verifyOtp} className="space-y-4">
-            {!isFirebaseConfigured && generatedOtp && (
-              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 text-xs flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 flex-shrink-0" />
-                <span>Demo OTP (add Firebase keys for real SMS): <strong className="text-sm tracking-widest">{generatedOtp}</strong></span>
-              </div>
-            )}
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Min. 6 characters"
+              required
+              className="w-full border rounded-xl p-2.5 text-sm text-slate-900"
+            />
+          </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">Enter 6-digit OTP</label>
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                value={otpInput}
-                onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
-                placeholder="••••••"
-                required
-                className="w-full border rounded-xl p-3 text-center text-lg font-bold tracking-[0.4em] text-slate-900"
-              />
-            </div>
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full py-2.5 bg-blue-600 text-white rounded-xl text-sm font-semibold hover:bg-blue-700 disabled:opacity-60 transition"
+          >
+            {loading ? 'Please wait...' : authMode === 'login' ? 'Sign In' : 'Create Account'}
+          </button>
+        </form>
 
-            <button
-              type="submit"
-              disabled={verifying}
-              className="w-full py-3 bg-emerald-600 text-white rounded-xl text-sm font-semibold hover:bg-emerald-700 disabled:opacity-60 transition"
-            >
-              {verifying ? 'Verifying...' : 'Verify & Login'}
-            </button>
-
-            <div className="flex items-center justify-between text-xs pt-1">
-              <button
-                type="button"
-                onClick={() => { setStep('phone'); setError(''); }}
-                className="text-slate-500 hover:underline"
-              >
-                Change number
-              </button>
-              <button
-                type="button"
-                disabled={timer > 0 || sending}
-                onClick={sendOtp}
-                className={`font-semibold ${timer > 0 || sending ? 'text-slate-400 cursor-not-allowed' : 'text-blue-600 hover:underline'}`}
-              >
-                {timer > 0 ? `Resend OTP in ${timer}s` : 'Resend OTP'}
-              </button>
-            </div>
-          </form>
-        )}
-
-        <p className="text-[11px] text-center text-slate-500">
-          {isFirebaseConfigured
-            ? 'Secured with Firebase Phone Authentication.'
-            : 'Add Firebase keys in .env or GitHub Secrets to enable real SMS OTP.'}
+        <p className="text-xs text-center text-slate-500">
+          {authMode === 'login' ? "Don't have an account? " : 'Already have an account? '}
+          <button
+            type="button"
+            onClick={() => { setAuthMode(authMode === 'login' ? 'signup' : 'login'); setError(''); setInfo(''); }}
+            className="text-blue-600 font-semibold hover:underline"
+          >
+            {authMode === 'login' ? 'Sign Up' : 'Sign In'}
+          </button>
         </p>
+
+        <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
+          <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+          <span>Secured by Firebase Authentication (Free Spark Plan)</span>
+        </div>
       </div>
     </div>
   );

@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { RecaptchaVerifier, signInWithPhoneNumber } from 'firebase/auth';
+import { auth, isFirebaseConfigured } from './firebase.js';
 import {
   LayoutDashboard, PlusCircle, Milk, Shirt, Users, Coffee, Receipt,
   Wallet, BarChart3, Settings, Sun, Moon, Home, Building2, Check,
   X, MessageCircle, MessageSquare, Phone, Edit3, Save, IndianRupee,
-  Download, RotateCcw, AlertCircle, Calendar, ArrowUpRight, Trash2
+  Download, RotateCcw, AlertCircle, Calendar, ArrowUpRight, Trash2, LogOut, ShieldCheck
 } from 'lucide-react';
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, PieChart, Pie, Cell
@@ -12,6 +14,7 @@ import {
 const STORAGE_KEY = 'dailytrack_state_v1';
 
 const DEFAULT_STATE = {
+  auth: { isLoggedIn: false, name: '', phone: '' },
   mode: 'household',
   darkMode: false,
   budgets: { householdMonthly: 15000, officeMonthly: 25000, officeTeaDaily: 600 },
@@ -158,6 +161,24 @@ export default function DailyTrack() {
     ? 'bg-slate-800 border-slate-700 text-slate-100'
     : 'bg-white border-slate-200 text-slate-900';
 
+  const isLoggedIn = Boolean(state.auth?.isLoggedIn);
+
+  if (!isLoggedIn) {
+    return (
+      <LoginView
+        isDark={isDark}
+        onToggleDark={() => setState((s) => ({ ...s, darkMode: !s.darkMode }))}
+        onLogin={({ name, phone }) => {
+          setState((s) => ({
+            ...s,
+            auth: { isLoggedIn: true, name: name || 'User', phone },
+          }));
+          showToast(`Welcome, ${name || 'User'}!`);
+        }}
+      />
+    );
+  }
+
   return (
     <div className={`min-h-screen flex flex-col md:flex-row ${isDark ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
       {/* Sidebar */}
@@ -215,6 +236,22 @@ export default function DailyTrack() {
             );
           })}
         </nav>
+        <div className="p-3 border-t border-slate-200/20 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold truncate">{state.auth?.name || 'User'}</p>
+            <p className="text-[11px] text-slate-500 truncate">+91 {state.auth?.phone || ''}</p>
+          </div>
+          <button
+            onClick={() => {
+              setState((s) => ({ ...s, auth: { isLoggedIn: false, name: '', phone: '' } }));
+              showToast('Logged out successfully');
+            }}
+            title="Logout"
+            className="p-2 rounded-lg text-rose-500 hover:bg-rose-500/10 flex-shrink-0"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
       </aside>
 
       {/* Main Content */}
@@ -955,6 +992,222 @@ function SettingsView({ state, setState, DEFAULT_STATE, cardClass, showToast }) 
         >
           <RotateCcw className="w-4 h-4" /> Reset to Default Demo Data
         </button>
+      </div>
+    </div>
+  );
+}
+
+function LoginView({ isDark, onToggleDark, onLogin }) {
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [otpInput, setOtpInput] = useState('');
+  const [generatedOtp, setGeneratedOtp] = useState('');
+  const [confirmationResult, setConfirmationResult] = useState(null);
+  const [sending, setSending] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [step, setStep] = useState('phone'); // 'phone' | 'otp'
+  const [error, setError] = useState('');
+  const [timer, setTimer] = useState(0);
+
+  useEffect(() => {
+    if (timer <= 0) return;
+    const id = setInterval(() => setTimer((t) => Math.max(0, t - 1)), 1000);
+    return () => clearInterval(id);
+  }, [timer]);
+
+  const setupRecaptcha = () => {
+    if (!window.recaptchaVerifier && auth) {
+      window.recaptchaVerifier = new RecaptchaVerifier(auth, 'recaptcha-container', {
+        size: 'invisible',
+      });
+    }
+    return window.recaptchaVerifier;
+  };
+
+  const sendOtp = async (e) => {
+    if (e) e.preventDefault();
+    const cleanPhone = phone.replace(/\D/g, '');
+    if (cleanPhone.length !== 10) {
+      setError('Please enter a valid 10-digit mobile number.');
+      return;
+    }
+
+    setError('');
+    setSending(true);
+
+    try {
+      if (isFirebaseConfigured && auth) {
+        const appVerifier = setupRecaptcha();
+        const result = await signInWithPhoneNumber(auth, `+91${cleanPhone}`, appVerifier);
+        setConfirmationResult(result);
+        setGeneratedOtp('');
+      } else {
+        // Fallback demo mode until Firebase keys are added
+        const code = String(Math.floor(100000 + Math.random() * 900000));
+        setGeneratedOtp(code);
+        setConfirmationResult(null);
+      }
+      setOtpInput('');
+      setStep('otp');
+      setTimer(30);
+    } catch (err) {
+      setError(err?.message || 'Failed to send OTP. Please check your Firebase configuration.');
+      if (window.recaptchaVerifier) {
+        try {
+          window.recaptchaVerifier.clear();
+          window.recaptchaVerifier = null;
+        } catch {}
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const verifyOtp = async (e) => {
+    e.preventDefault();
+    setError('');
+    setVerifying(true);
+    try {
+      if (confirmationResult) {
+        await confirmationResult.confirm(otpInput.trim());
+      } else if (otpInput.trim() !== generatedOtp) {
+        setError('Invalid OTP. Please enter the 6-digit code shown above.');
+        setVerifying(false);
+        return;
+      }
+      onLogin({ name: name.trim() || 'DailyTrack User', phone: phone.replace(/\D/g, '') });
+    } catch (err) {
+      setError(err?.message || 'Invalid OTP code. Please try again.');
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  return (
+    <div className={`min-h-screen flex items-center justify-center p-4 ${isDark ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
+      <div id="recaptcha-container" />
+      <div className={`w-full max-w-md rounded-2xl border p-6 md:p-8 shadow-xl space-y-6 ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 font-bold text-xl text-blue-600">
+            <Wallet className="w-7 h-7" />
+            <span>DailyTrack</span>
+          </div>
+          <button
+            type="button"
+            onClick={onToggleDark}
+            className={`p-2 rounded-lg ${isDark ? 'bg-slate-700 text-amber-400' : 'bg-slate-100 text-slate-600'}`}
+          >
+            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+        </div>
+
+        <div>
+          <h1 className="text-2xl font-bold">Sign in with OTP</h1>
+          <p className="text-sm text-slate-500 mt-1">
+            {step === 'phone'
+              ? 'Enter your mobile number to receive a 6-digit verification code.'
+              : `Enter the 6-digit OTP sent to +91 ${phone.replace(/\D/g, '')}.`}
+          </p>
+        </div>
+
+        {error && (
+          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-xs font-medium flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 flex-shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {step === 'phone' ? (
+          <form onSubmit={sendOtp} className="space-y-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">Your Name (optional)</label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Abhilash"
+                className="w-full border rounded-xl p-3 text-sm text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">Mobile Number</label>
+              <div className="flex">
+                <span className="inline-flex items-center px-3 rounded-l-xl border border-r-0 bg-slate-100 text-slate-600 text-sm font-medium">+91</span>
+                <input
+                  type="tel"
+                  maxLength={10}
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))}
+                  placeholder="9876543210"
+                  required
+                  className="w-full border rounded-r-xl p-3 text-sm text-slate-900"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={sending}
+              className="w-full py-3 bg-blue-600 text-white rounded-xl text-sm font-semibold hover:bg-blue-700 disabled:opacity-60 transition"
+            >
+              {sending ? 'Sending OTP...' : 'Get OTP'}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={verifyOtp} className="space-y-4">
+            {!isFirebaseConfigured && generatedOtp && (
+              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 text-xs flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 flex-shrink-0" />
+                <span>Demo OTP (add Firebase keys for real SMS): <strong className="text-sm tracking-widest">{generatedOtp}</strong></span>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">Enter 6-digit OTP</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={otpInput}
+                onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
+                placeholder="••••••"
+                required
+                className="w-full border rounded-xl p-3 text-center text-lg font-bold tracking-[0.4em] text-slate-900"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={verifying}
+              className="w-full py-3 bg-emerald-600 text-white rounded-xl text-sm font-semibold hover:bg-emerald-700 disabled:opacity-60 transition"
+            >
+              {verifying ? 'Verifying...' : 'Verify & Login'}
+            </button>
+
+            <div className="flex items-center justify-between text-xs pt-1">
+              <button
+                type="button"
+                onClick={() => { setStep('phone'); setError(''); }}
+                className="text-slate-500 hover:underline"
+              >
+                Change number
+              </button>
+              <button
+                type="button"
+                disabled={timer > 0 || sending}
+                onClick={sendOtp}
+                className={`font-semibold ${timer > 0 || sending ? 'text-slate-400 cursor-not-allowed' : 'text-blue-600 hover:underline'}`}
+              >
+                {timer > 0 ? `Resend OTP in ${timer}s` : 'Resend OTP'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        <p className="text-[11px] text-center text-slate-500">
+          {isFirebaseConfigured
+            ? 'Secured with Firebase Phone Authentication.'
+            : 'Add Firebase keys in .env or GitHub Secrets to enable real SMS OTP.'}
+        </p>
       </div>
     </div>
   );

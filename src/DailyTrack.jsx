@@ -839,87 +839,51 @@ function UtilityBillsView({ state, setState, cardClass, showToast }) {
   const [category, setCategory] = useState('Electricity');
   const [provider, setProvider] = useState(UTILITY_PROVIDERS.Electricity[0]);
   const [consumerNo, setConsumerNo] = useState('');
-  const [fetching, setFetching] = useState(false);
-  const [fetchedBill, setFetchedBill] = useState(null);
-  const [customAmt, setCustomAmt] = useState('');
+  const [amount, setAmount] = useState('');
+  const [dueDate, setDueDate] = useState('');
 
   const bills = state.utilityBills.filter((b) => b.mode === state.mode);
 
   const handleCategoryChange = (cat) => {
     setCategory(cat);
     setProvider(UTILITY_PROVIDERS[cat]?.[0] || '');
-    setFetchedBill(null);
   };
 
-  const handleFetchBill = (e) => {
+  const handleAddBill = (e) => {
     e.preventDefault();
-    if (!consumerNo.trim()) {
-      showToast('Please enter Consumer / Account / CA Number');
+    if (!(Number(amount) > 0) || !dueDate) {
+      showToast('Enter the amount and due date from your bill');
       return;
     }
-    setFetching(true);
-    setFetchedBill(null);
-
-    // Simulated BBPS / Biller fetch (safe for frontend-only app)
-    setTimeout(() => {
-      const seed = consumerNo.trim().split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-      const baseRanges = {
-        Electricity: 1200 + (seed % 1800),
-        Broadband: 599 + ((seed % 4) * 200),
-        Water: 250 + (seed % 450),
-        Gas: 450 + (seed % 650),
-      };
-      const due = new Date();
-      due.setDate(due.getDate() + 5 + (seed % 10));
-      const bill = {
-        category,
-        provider,
-        consumerNo: consumerNo.trim(),
-        amount: customAmt ? Number(customAmt) : baseRanges[category] || 500,
-        dueDate: due.toISOString().split('T')[0],
-        billPeriod: new Date().toLocaleString('en-IN', { month: 'short', year: 'numeric' }),
-        status: 'Unpaid',
-      };
-      setFetchedBill(bill);
-      setFetching(false);
-      showToast(`Bill fetched for ${provider}`);
-    }, 900);
-  };
-
-  const handleSaveFetchedBill = () => {
-    if (!fetchedBill) return;
     const newEntry = {
       id: `b_${Date.now()}`,
       mode: state.mode,
-      category: fetchedBill.category,
-      provider: `${fetchedBill.provider} (${fetchedBill.consumerNo})`,
-      amount: Number(fetchedBill.amount),
-      dueDate: fetchedBill.dueDate,
+      category,
+      provider: consumerNo.trim() ? `${provider} (${consumerNo.trim()})` : provider,
+      amount: Number(amount),
+      dueDate,
       status: 'Unpaid',
     };
     setState((s) => ({ ...s, utilityBills: [newEntry, ...s.utilityBills] }));
-    setFetchedBill(null);
+    setAmount('');
+    setDueDate('');
     setConsumerNo('');
-    setCustomAmt('');
-    showToast(`${newEntry.category} bill added to your tracker!`);
+    showToast(`${category} bill added to your tracker!`);
   };
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold">Utility Bills</h1>
-        <p className="text-sm text-slate-500">Fetch and track Electricity, Broadband, Water & Gas bills in one place</p>
+        <p className="text-sm text-slate-500">Add and track Electricity, Broadband, Water & Gas bills in one place</p>
       </div>
 
       {/* Fetch Bill Form (BBPS-style) */}
-      <form onSubmit={handleFetchBill} className={`p-5 rounded-2xl border space-y-4 ${cardClass}`}>
+      <form onSubmit={handleAddBill} className={`p-5 rounded-2xl border space-y-4 ${cardClass}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-bold text-base flex items-center gap-2">
-            <Receipt className="w-5 h-5 text-blue-600" /> Fetch Utility Bill (Electricity / Broadband / Water / Gas)
+            <Receipt className="w-5 h-5 text-blue-600" /> Add Utility Bill
           </h2>
-          <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-700 font-semibold">
-            Demo BBPS Fetch
-          </span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -951,7 +915,7 @@ function UtilityBillsView({ state, setState, cardClass, showToast }) {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-500 mb-1">Consumer / CA / Account No. *</label>
+            <label className="block text-xs font-medium text-slate-500 mb-1">Consumer / Account No. (optional)</label>
             <input
               type="text"
               value={consumerNo}
@@ -962,49 +926,31 @@ function UtilityBillsView({ state, setState, cardClass, showToast }) {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-500 mb-1">Override Amount (₹ optional)</label>
+            <label className="block text-xs font-medium text-slate-500 mb-1">Bill Amount (₹) *</label>
             <input
               type="number"
-              value={customAmt}
-              onChange={(e) => setCustomAmt(e.target.value)}
-              placeholder="Auto-fetch if blank"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              min="0" step="0.01" placeholder="As shown on your bill"
               className="w-full border rounded-lg p-2 text-sm text-slate-900"
             />
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-[11px] text-slate-500">
-            Note: Uses simulated BBPS bill lookup for demo. Connect a licensed Bharat BillPay (BBPS) API backend for live operator amounts.
-          </p>
-          <button
-            type="submit"
-            disabled={fetching}
-            className="px-4 py-2 bg-blue-600 text-white rounded-xl text-sm font-semibold hover:bg-blue-700 disabled:opacity-60"
-          >
-            {fetching ? 'Fetching Bill...' : 'Fetch Bill'}
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <label className="block text-xs font-medium text-slate-500">
+            Due Date *
+            <input
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+              className="block border rounded-lg p-2 text-sm text-slate-900 mt-1"
+            />
+          </label>
+          <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded-xl text-sm font-semibold hover:bg-blue-700">
+            Add to My Bills
           </button>
         </div>
-
-        {fetchedBill && (
-          <div className="p-4 rounded-xl bg-blue-500/10 border border-blue-500/30 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-xs font-semibold text-blue-600 uppercase">{fetchedBill.category} Bill Found • {fetchedBill.billPeriod}</p>
-              <p className="font-bold text-base mt-0.5">{fetchedBill.provider}</p>
-              <p className="text-xs text-slate-500">Consumer No: {fetchedBill.consumerNo} • Due Date: {fetchedBill.dueDate}</p>
-            </div>
-            <div className="flex items-center gap-3">
-              <p className="text-2xl font-bold">{formatINR(fetchedBill.amount)}</p>
-              <button
-                type="button"
-                onClick={handleSaveFetchedBill}
-                className="px-3.5 py-2 bg-emerald-600 text-white rounded-xl text-xs font-semibold hover:bg-emerald-700"
-              >
-                Add to My Bills
-              </button>
-            </div>
-          </div>
-        )}
       </form>
 
       {/* Saved Bills List */}
@@ -1016,6 +962,12 @@ function UtilityBillsView({ state, setState, cardClass, showToast }) {
               <p className="text-xs text-slate-500">{b.provider} • Due {b.dueDate}</p>
             </div>
             <div className="text-right flex-shrink-0">
+              <button
+                onClick={() => setState((s) => ({ ...s, utilityBills: s.utilityBills.filter((x) => x.id !== b.id) }))}
+                className="text-xs text-rose-500 font-semibold"
+              >
+                Delete
+              </button>
               <p className="font-bold text-lg">{formatINR(b.amount)}</p>
               {b.status === 'Paid' ? (
                 <span className="text-xs text-emerald-500 font-semibold">Paid</span>

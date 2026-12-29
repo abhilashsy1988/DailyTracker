@@ -557,12 +557,133 @@ function ProvidersView({ state, setState, stats, cardClass, showToast }) {
   const [editUpi, setEditUpi] = useState('');
   const [payingId, setPayingId] = useState(null);
   const [payAmt, setPayAmt] = useState('');
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newProvider, setNewProvider] = useState({
+    name: '',
+    service: state.mode === 'office' ? 'Tea/Coffee' : 'Milk',
+    phone: '',
+    upiId: '',
+    rate: '',
+  });
 
   const visible = state.providers.filter((p) => p.mode === state.mode);
 
+  const handleAddProvider = (e) => {
+    e.preventDefault();
+    if (!newProvider.name.trim()) return;
+    const providerObj = {
+      id: `p_${Date.now()}`,
+      mode: state.mode,
+      name: newProvider.name.trim(),
+      service: newProvider.service.trim() || 'Other',
+      phone: newProvider.phone.replace(/\D/g, ''),
+      upiId: newProvider.upiId.trim(),
+      rate: Number(newProvider.rate) || 0,
+      active: true,
+    };
+    setState((s) => ({ ...s, providers: [providerObj, ...s.providers] }));
+    setNewProvider({
+      name: '',
+      service: state.mode === 'office' ? 'Tea/Coffee' : 'Milk',
+      phone: '',
+      upiId: '',
+      rate: '',
+    });
+    setShowAddForm(false);
+    showToast(`${providerObj.name} added to providers!`);
+  };
+
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-bold">Service Providers</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">Service Providers</h1>
+          <p className="text-sm text-slate-500">Manage vendors, UPI IDs & dues for {state.mode === 'household' ? 'Household' : 'Office'} mode</p>
+        </div>
+        <button
+          onClick={() => setShowAddForm((v) => !v)}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition"
+        >
+          {showAddForm ? <X className="w-4 h-4" /> : <PlusCircle className="w-4 h-4" />}
+          {showAddForm ? 'Cancel' : 'Add Provider'}
+        </button>
+      </div>
+
+      {showAddForm && (
+        <form onSubmit={handleAddProvider} className={`p-5 rounded-2xl border space-y-4 ${cardClass}`}>
+          <h2 className="font-bold text-base">Add New Service Provider</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">Provider Name *</label>
+              <input
+                type="text"
+                required
+                value={newProvider.name}
+                onChange={(e) => setNewProvider({ ...newProvider, name: e.target.value })}
+                placeholder="e.g. Joshi Water Supply"
+                className="w-full border rounded-lg p-2 text-sm text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">Service Type</label>
+              <select
+                value={newProvider.service}
+                onChange={(e) => setNewProvider({ ...newProvider, service: e.target.value })}
+                className="w-full border rounded-lg p-2 text-sm text-slate-900"
+              >
+                <option>Milk</option>
+                <option>Ironing</option>
+                <option>Maid</option>
+                <option>Tea/Coffee</option>
+                <option>Water Can</option>
+                <option>Newspaper</option>
+                <option>Car Wash</option>
+                <option>Other</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">Phone Number</label>
+              <input
+                type="tel"
+                maxLength={10}
+                value={newProvider.phone}
+                onChange={(e) => setNewProvider({ ...newProvider, phone: e.target.value.replace(/\D/g, '') })}
+                placeholder="9876543210"
+                className="w-full border rounded-lg p-2 text-sm text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">UPI ID</label>
+              <input
+                type="text"
+                value={newProvider.upiId}
+                onChange={(e) => setNewProvider({ ...newProvider, upiId: e.target.value })}
+                placeholder="vendor@upi"
+                className="w-full border rounded-lg p-2 text-sm text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">Default Rate (₹)</label>
+              <input
+                type="number"
+                value={newProvider.rate}
+                onChange={(e) => setNewProvider({ ...newProvider, rate: e.target.value })}
+                placeholder="e.g. 50"
+                className="w-full border rounded-lg p-2 text-sm text-slate-900"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 text-white rounded-xl text-sm font-semibold hover:bg-emerald-700"
+            >
+              <Save className="w-4 h-4" /> Save Provider
+            </button>
+          </div>
+        </form>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {visible.map((p) => {
           const due = Math.max(0, stats.providerExpense(p) - stats.providerPaid(p.id));
@@ -707,32 +828,215 @@ function OfficeOrdersView({ state, setState, cardClass, showToast }) {
   );
 }
 
+const UTILITY_PROVIDERS = {
+  Electricity: ['MSEDCL (Mahavitaran)', 'Tata Power', 'Adani Electricity', 'BESCOM', 'BSES Rajdhani', 'UGVCL'],
+  Broadband: ['Airtel Xstream Fiber', 'JioFiber', 'ACT Fibernet', 'BSNL Broadband', 'Hathway'],
+  Water: ['PMC Water Bill (Pune)', 'PCMC Water', 'BMC Water (Mumbai)', 'Delhi Jal Board', 'BWSSB'],
+  Gas: ['MNGL (Pune)', 'Mahanagar Gas (MGL)', 'Indane Gas (LPG)', 'HP Gas (LPG)', 'Bharat Gas (LPG)', 'Adani Total Gas'],
+};
+
 function UtilityBillsView({ state, setState, cardClass, showToast }) {
+  const [category, setCategory] = useState('Electricity');
+  const [provider, setProvider] = useState(UTILITY_PROVIDERS.Electricity[0]);
+  const [consumerNo, setConsumerNo] = useState('');
+  const [fetching, setFetching] = useState(false);
+  const [fetchedBill, setFetchedBill] = useState(null);
+  const [customAmt, setCustomAmt] = useState('');
+
   const bills = state.utilityBills.filter((b) => b.mode === state.mode);
+
+  const handleCategoryChange = (cat) => {
+    setCategory(cat);
+    setProvider(UTILITY_PROVIDERS[cat]?.[0] || '');
+    setFetchedBill(null);
+  };
+
+  const handleFetchBill = (e) => {
+    e.preventDefault();
+    if (!consumerNo.trim()) {
+      showToast('Please enter Consumer / Account / CA Number');
+      return;
+    }
+    setFetching(true);
+    setFetchedBill(null);
+
+    // Simulated BBPS / Biller fetch (safe for frontend-only app)
+    setTimeout(() => {
+      const seed = consumerNo.trim().split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+      const baseRanges = {
+        Electricity: 1200 + (seed % 1800),
+        Broadband: 599 + ((seed % 4) * 200),
+        Water: 250 + (seed % 450),
+        Gas: 450 + (seed % 650),
+      };
+      const due = new Date();
+      due.setDate(due.getDate() + 5 + (seed % 10));
+      const bill = {
+        category,
+        provider,
+        consumerNo: consumerNo.trim(),
+        amount: customAmt ? Number(customAmt) : baseRanges[category] || 500,
+        dueDate: due.toISOString().split('T')[0],
+        billPeriod: new Date().toLocaleString('en-IN', { month: 'short', year: 'numeric' }),
+        status: 'Unpaid',
+      };
+      setFetchedBill(bill);
+      setFetching(false);
+      showToast(`Bill fetched for ${provider}`);
+    }, 900);
+  };
+
+  const handleSaveFetchedBill = () => {
+    if (!fetchedBill) return;
+    const newEntry = {
+      id: `b_${Date.now()}`,
+      mode: state.mode,
+      category: fetchedBill.category,
+      provider: `${fetchedBill.provider} (${fetchedBill.consumerNo})`,
+      amount: Number(fetchedBill.amount),
+      dueDate: fetchedBill.dueDate,
+      status: 'Unpaid',
+    };
+    setState((s) => ({ ...s, utilityBills: [newEntry, ...s.utilityBills] }));
+    setFetchedBill(null);
+    setConsumerNo('');
+    setCustomAmt('');
+    showToast(`${newEntry.category} bill added to your tracker!`);
+  };
+
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-bold">Utility Bills</h1>
+      <div>
+        <h1 className="text-2xl font-bold">Utility Bills</h1>
+        <p className="text-sm text-slate-500">Fetch and track Electricity, Broadband, Water & Gas bills in one place</p>
+      </div>
+
+      {/* Fetch Bill Form (BBPS-style) */}
+      <form onSubmit={handleFetchBill} className={`p-5 rounded-2xl border space-y-4 ${cardClass}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-bold text-base flex items-center gap-2">
+            <Receipt className="w-5 h-5 text-blue-600" /> Fetch Utility Bill (Electricity / Broadband / Water / Gas)
+          </h2>
+          <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-700 font-semibold">
+            Demo BBPS Fetch
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-500 mb-1">Bill Category</label>
+            <select
+              value={category}
+              onChange={(e) => handleCategoryChange(e.target.value)}
+              className="w-full border rounded-lg p-2 text-sm text-slate-900"
+            >
+              <option value="Electricity">Electricity</option>
+              <option value="Broadband">Broadband</option>
+              <option value="Water">Water</option>
+              <option value="Gas">Gas</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-500 mb-1">Biller / Provider</label>
+            <select
+              value={provider}
+              onChange={(e) => setProvider(e.target.value)}
+              className="w-full border rounded-lg p-2 text-sm text-slate-900"
+            >
+              {(UTILITY_PROVIDERS[category] || []).map((p) => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-500 mb-1">Consumer / CA / Account No. *</label>
+            <input
+              type="text"
+              value={consumerNo}
+              onChange={(e) => setConsumerNo(e.target.value)}
+              placeholder={category === 'Broadband' ? 'e.g. 0201234567' : 'e.g. 170012345678'}
+              className="w-full border rounded-lg p-2 text-sm text-slate-900"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-500 mb-1">Override Amount (₹ optional)</label>
+            <input
+              type="number"
+              value={customAmt}
+              onChange={(e) => setCustomAmt(e.target.value)}
+              placeholder="Auto-fetch if blank"
+              className="w-full border rounded-lg p-2 text-sm text-slate-900"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[11px] text-slate-500">
+            Note: Uses simulated BBPS bill lookup for demo. Connect a licensed Bharat BillPay (BBPS) API backend for live operator amounts.
+          </p>
+          <button
+            type="submit"
+            disabled={fetching}
+            className="px-4 py-2 bg-blue-600 text-white rounded-xl text-sm font-semibold hover:bg-blue-700 disabled:opacity-60"
+          >
+            {fetching ? 'Fetching Bill...' : 'Fetch Bill'}
+          </button>
+        </div>
+
+        {fetchedBill && (
+          <div className="p-4 rounded-xl bg-blue-500/10 border border-blue-500/30 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-blue-600 uppercase">{fetchedBill.category} Bill Found • {fetchedBill.billPeriod}</p>
+              <p className="font-bold text-base mt-0.5">{fetchedBill.provider}</p>
+              <p className="text-xs text-slate-500">Consumer No: {fetchedBill.consumerNo} • Due Date: {fetchedBill.dueDate}</p>
+            </div>
+            <div className="flex items-center gap-3">
+              <p className="text-2xl font-bold">{formatINR(fetchedBill.amount)}</p>
+              <button
+                type="button"
+                onClick={handleSaveFetchedBill}
+                className="px-3.5 py-2 bg-emerald-600 text-white rounded-xl text-xs font-semibold hover:bg-emerald-700"
+              >
+                Add to My Bills
+              </button>
+            </div>
+          </div>
+        )}
+      </form>
+
+      {/* Saved Bills List */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {bills.map((b) => (
-          <div key={b.id} className={`p-5 rounded-2xl border flex justify-between items-center ${cardClass}`}>
+          <div key={b.id} className={`p-5 rounded-2xl border flex justify-between items-center gap-3 ${cardClass}`}>
             <div>
               <h3 className="font-bold">{b.category}</h3>
               <p className="text-xs text-slate-500">{b.provider} • Due {b.dueDate}</p>
             </div>
-            <div className="text-right">
+            <div className="text-right flex-shrink-0">
               <p className="font-bold text-lg">{formatINR(b.amount)}</p>
               {b.status === 'Paid' ? (
                 <span className="text-xs text-emerald-500 font-semibold">Paid</span>
               ) : (
-                <button
-                  onClick={() => {
-                    setState((s) => ({ ...s, utilityBills: s.utilityBills.map((x) => x.id === b.id ? { ...x, status: 'Paid' } : x) }));
-                    showToast(`${b.category} bill marked paid`);
-                  }}
-                  className="text-xs px-3 py-1 bg-blue-600 text-white rounded-lg font-semibold mt-1"
-                >
-                  Mark Paid
-                </button>
+                <div className="flex items-center justify-end gap-1.5 mt-1">
+                  <button
+                    onClick={() => openUpiPayment({ upiId: '', name: b.provider, amount: b.amount, note: `${b.category} Bill` })}
+                    className="text-xs px-2.5 py-1 bg-slate-800 text-white rounded-lg font-semibold"
+                  >
+                    UPI Pay
+                  </button>
+                  <button
+                    onClick={() => {
+                      setState((s) => ({ ...s, utilityBills: s.utilityBills.map((x) => x.id === b.id ? { ...x, status: 'Paid' } : x) }));
+                      showToast(`${b.category} bill marked paid`);
+                    }}
+                    className="text-xs px-2.5 py-1 bg-blue-600 text-white rounded-lg font-semibold"
+                  >
+                    Mark Paid
+                  </button>
+                </div>
               )}
             </div>
           </div>

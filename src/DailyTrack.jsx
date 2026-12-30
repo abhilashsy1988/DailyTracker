@@ -1,14 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import {
-  GoogleAuthProvider,
-  signInWithPopup,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  updateProfile,
-  sendPasswordResetEmail,
-  signOut,
-} from 'firebase/auth';
-import { auth, isFirebaseConfigured } from './firebase.js';
+import { supabase } from './lib/supabase.js';
 import {
   LayoutDashboard, PlusCircle, Milk, Shirt, Users, Coffee, Receipt,
   Wallet, BarChart3, Settings, Sun, Moon, Home, Building2, Check,
@@ -73,7 +64,10 @@ const DEFAULT_STATE = {
 const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444'];
 
 const formatINR = (num) => `₹${Number(num || 0).toLocaleString('en-IN')}`;
-const todayStr = () => new Date().toISOString().split('T')[0];
+const todayStr = () => {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().split('T')[0];
+};
 
 const openWhatsApp = (phone, message) => {
   const clean = (phone || '').replace(/\D/g, '');
@@ -141,7 +135,7 @@ export default function DailyTrack() {
       if (p.service === 'Milk') return state.milkEntries.filter((m) => m.providerId === p.id && m.status !== 'Missed').reduce((s, m) => s + m.qty * m.rate, 0);
       if (p.service === 'Ironing') return state.ironingEntries.filter((i) => i.providerId === p.id).reduce((s, i) => s + i.given * i.rate, 0);
       if (p.service === 'Tea/Coffee') return state.officeOrders.filter((o) => o.providerId === p.id).reduce((s, o) => s + o.qty * o.rate, 0);
-      return 0;
+      return (state.serviceEntries || []).filter((x) => x.providerId === p.id).reduce((sum, x) => sum + x.qty * x.rate, 0);
     };
 
     const providerPaid = (pId) => state.payments.filter((pay) => pay.providerId === pId).reduce((s, pay) => s + Number(pay.amount), 0);
@@ -159,6 +153,8 @@ export default function DailyTrack() {
     { id: 'services', label: 'Services', icon: Milk },
     { id: 'providers', label: 'Providers', icon: Users },
     { id: 'office', label: 'Office Orders', icon: Coffee },
+    { id: 'vendor', label: 'My Customers', icon: Users },
+    { id: 'myvendors', label: 'My Vendors', icon: Users },
     { id: 'bills', label: 'Utility Bills', icon: Receipt },
     { id: 'payments', label: 'Payments', icon: Wallet },
     { id: 'reports', label: 'Reports', icon: BarChart3 },
@@ -170,6 +166,41 @@ export default function DailyTrack() {
     : 'bg-white border-slate-200 text-slate-900';
 
   const isLoggedIn = Boolean(state.auth?.isLoggedIn);
+  const [recovering, setRecovering] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+
+  useEffect(() => {
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') setRecovering(true);
+      const user = session?.user;
+      setState((s) => ({
+        ...s,
+        auth: user
+          ? { isLoggedIn: true, userId: user.id, name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'User', email: user.email || '', phone: '', provider: 'email' }
+          : { isLoggedIn: false, name: '', email: '', phone: '', provider: '' },
+      }));
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  if (recovering) {
+    return (
+      <form
+        className="max-w-sm mx-auto p-6 space-y-3"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const { error } = await supabase.auth.updateUser({ password: newPassword });
+          if (error) showToast(error.message);
+          else setRecovering(false);
+        }}
+      >
+        <h1 className="font-bold text-lg">Set a new password</h1>
+        <input type="password" minLength={6} required value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="border rounded-lg p-2 w-full" />
+        <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded-xl text-sm font-semibold">Save Password</button>
+        {toast && <p className="text-sm text-rose-500">{toast}</p>}
+      </form>
+    );
+  }
 
   if (!isLoggedIn) {
     return (
@@ -252,7 +283,7 @@ export default function DailyTrack() {
           <button
             onClick={async () => {
               try {
-                if (auth) await signOut(auth);
+                await supabase.auth.signOut();
               } catch {}
               setState((s) => ({ ...s, auth: { isLoggedIn: false, name: '', email: '', phone: '', provider: '' } }));
               showToast('Logged out successfully');
@@ -316,6 +347,14 @@ export default function DailyTrack() {
           <OfficeOrdersView state={state} setState={setState} cardClass={cardClass} showToast={showToast} />
         )}
 
+        {activeTab === 'vendor' && (
+          <VendorView state={state} setState={setState} cardClass={cardClass} showToast={showToast} />
+        )}
+
+        {activeTab === 'myvendors' && (
+          <MyVendorsView state={state} cardClass={cardClass} showToast={showToast} />
+        )}
+
         {activeTab === 'bills' && (
           <UtilityBillsView state={state} setState={setState} cardClass={cardClass} showToast={showToast} />
         )}
@@ -346,9 +385,84 @@ function StatCard({ title, value, sub, cardClass, highlight }) {
   );
 }
 
+function OtherServiceEntry({ state, setState, cardClass, showToast }) {
+  const [form, setForm] = useState({ service: '', date: todayStr(), providerId: '', status: 'Present', qty: 1, rate: '' });
+  const checked = state.providers.filter((p) => p.mode === state.mode && p.showInDaily !== false && !['Milk', 'Ironing', 'Tea/Coffee'].includes(p.service));
+  const services = [...new Set(checked.map((p) => p.service))];
+  const service = services.includes(form.service) ? form.service : services[0] || '';
+  const isMaid = service === 'Maid';
+  const providers = checked.filter((p) => p.service === service);
+  const provider = providers.find((p) => p.id === form.providerId) || providers[0];
+  const rate = form.rate === '' ? provider?.rate ?? '' : form.rate;
+  const nameOf = (id) => state.providers.find((p) => p.id === id)?.name || 'Unknown';
+  const inMode = (x) => state.providers.find((p) => p.id === x.providerId)?.mode === state.mode;
+
+  const entries = [
+    ...(state.maidAttendance || []).filter(inMode).map((x) => ({ ...x, key: 'maidAttendance', label: `Maid: ${x.status}` })),
+    ...(state.serviceEntries || []).filter(inMode).map((x) => ({ ...x, key: 'serviceEntries', label: `${x.service}: ${x.qty} × ${formatINR(x.rate)} = ${formatINR(x.qty * x.rate)}` })),
+  ].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 10);
+
+  const handleSave = (e) => {
+    e.preventDefault();
+    if (!provider) {
+      showToast('Tick a provider in the Providers tab first');
+      return;
+    }
+    if (!form.date || (!isMaid && !(Number(form.qty) > 0 && Number(rate) > 0))) {
+      showToast('Enter date, quantity and rate');
+      return;
+    }
+    const key = isMaid ? 'maidAttendance' : 'serviceEntries';
+    const base = { id: `s_${Date.now()}`, date: form.date, providerId: provider.id };
+    const entry = isMaid ? { ...base, status: form.status } : { ...base, service, qty: Number(form.qty), rate: Number(rate) };
+    setState((s) => {
+      // one attendance record per maid per day
+      const old = (s[key] || []).filter((x) => !(isMaid && x.date === entry.date && x.providerId === entry.providerId));
+      return { ...s, [key]: [entry, ...old] };
+    });
+    showToast(`${service} entry saved`);
+  };
+
+  const field = 'border rounded-lg p-2 text-sm text-slate-900';
+
+  return (
+    <form onSubmit={handleSave} className={`p-5 rounded-2xl border space-y-4 ${cardClass}`}>
+      <h2 className="font-bold flex items-center gap-2"><PlusCircle className="w-5 h-5 text-emerald-600" /> Maid, Water Can & Other Services</h2>
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+        <select aria-label="Service" value={service} onChange={(e) => setForm({ ...form, service: e.target.value, providerId: '', rate: '' })} className={field}>
+          {services.length === 0 && <option value="">Tick a provider first</option>}
+          {services.map((x) => <option key={x}>{x}</option>)}
+        </select>
+        <input aria-label="Date" type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} className={field} />
+        <select aria-label="Provider" value={provider?.id || ''} onChange={(e) => setForm({ ...form, providerId: e.target.value, rate: '' })} className={field}>
+          {providers.length === 0 && <option value="">No provider yet</option>}
+          {providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        {isMaid ? (
+          <select aria-label="Attendance" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })} className={field}>
+            <option>Present</option><option>Absent</option><option>Half Day</option>
+          </select>
+        ) : (
+          <>
+            <input aria-label="Quantity" type="number" min="0" step="any" value={form.qty} onChange={(e) => setForm({ ...form, qty: e.target.value })} placeholder="Qty" className={field} />
+            <input aria-label="Rate" type="number" min="0" step="any" value={rate} onChange={(e) => setForm({ ...form, rate: e.target.value })} placeholder="Rate (₹)" className={field} />
+          </>
+        )}
+      </div>
+      <button type="submit" className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-sm font-semibold">Save Entry</button>
+      {entries.map((x) => (
+        <div key={x.id} className="flex justify-between gap-3 text-sm border-t border-slate-200/30 pt-2">
+          <span>{x.date} • {nameOf(x.providerId)} • {x.label}</span>
+          <button type="button" onClick={() => setState((s) => ({ ...s, [x.key]: s[x.key].filter((y) => y.id !== x.id) }))} className="text-xs text-rose-500 font-semibold">Delete</button>
+        </div>
+      ))}
+    </form>
+  );
+}
+
 function DailyEntriesView({ state, setState, cardClass, showToast }) {
-  const milkProvider = state.providers.find((p) => p.service === 'Milk');
-  const ironProvider = state.providers.find((p) => p.service === 'Ironing');
+  const milkProvider = state.providers.find((p) => p.service === 'Milk' && p.mode === state.mode && p.showInDaily !== false);
+  const ironProvider = state.providers.find((p) => p.service === 'Ironing' && p.mode === state.mode && p.showInDaily !== false);
   const [milk, setMilk] = useState({ date: todayStr(), slot: 'Morning', type: 'Cow Milk', qty: 2, rate: 60, status: 'Received', notify: 'both' });
   const [lastMilkMsg, setLastMilkMsg] = useState(null);
   const [iron, setIron] = useState({ date: todayStr(), category: 'Shirt', given: 5, returned: 0, rate: 8, notify: 'both' });
@@ -380,7 +494,10 @@ function DailyEntriesView({ state, setState, cardClass, showToast }) {
     <div className="space-y-6">
       <h1 className="text-2xl font-bold">Smart Daily Entry</h1>
 
+      <OtherServiceEntry state={state} setState={setState} cardClass={cardClass} showToast={showToast} />
+
       {/* Milk Form */}
+      {milkProvider && (
       <form onSubmit={handleMilkSave} className={`p-5 rounded-2xl border space-y-4 ${cardClass}`}>
         <h2 className="font-bold flex items-center gap-2"><Milk className="w-5 h-5 text-blue-600" /> Milk Delivery</h2>
         <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
@@ -413,8 +530,10 @@ function DailyEntriesView({ state, setState, cardClass, showToast }) {
           </div>
         )}
       </form>
+      )}
 
       {/* Ironing Form */}
+      {ironProvider && (
       <form onSubmit={handleIronSave} className={`p-5 rounded-2xl border space-y-4 ${cardClass}`}>
         <h2 className="font-bold flex items-center gap-2"><Shirt className="w-5 h-5 text-indigo-600" /> Hand Over Ironing</h2>
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
@@ -474,6 +593,7 @@ function DailyEntriesView({ state, setState, cardClass, showToast }) {
           </div>
         </div>
       </form>
+      )}
     </div>
   );
 }
@@ -580,6 +700,7 @@ function ProvidersView({ state, setState, stats, cardClass, showToast }) {
       upiId: newProvider.upiId.trim(),
       rate: Number(newProvider.rate) || 0,
       active: true,
+      showInDaily: newProvider.showInDaily !== false,
     };
     setState((s) => ({ ...s, providers: [providerObj, ...s.providers] }));
     setNewProvider({
@@ -673,6 +794,16 @@ function ProvidersView({ state, setState, stats, cardClass, showToast }) {
               />
             </div>
           </div>
+          {newProvider.service !== 'Tea/Coffee' && (
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={newProvider.showInDaily !== false}
+                onChange={(e) => setNewProvider({ ...newProvider, showInDaily: e.target.checked })}
+              />
+              Add to Smart Daily Entry
+            </label>
+          )}
           <div className="flex justify-end">
             <button
               type="submit"
@@ -699,6 +830,20 @@ function ProvidersView({ state, setState, stats, cardClass, showToast }) {
                   <p className={`font-bold ${due > 0 ? 'text-rose-500' : 'text-emerald-500'}`}>{formatINR(due)}</p>
                 </div>
               </div>
+
+              {p.service !== 'Tea/Coffee' && (
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={p.showInDaily !== false}
+                    onChange={(e) => setState((s) => ({
+                      ...s,
+                      providers: s.providers.map((item) => item.id === p.id ? { ...item, showInDaily: e.target.checked } : item),
+                    }))}
+                  />
+                  Add to Smart Daily Entry
+                </label>
+              )}
 
               {editingId === p.id ? (
                 <div className="space-y-2">
@@ -767,6 +912,176 @@ function ProvidersView({ state, setState, stats, cardClass, showToast }) {
           );
         })}
       </div>
+    </div>
+  );
+}
+
+function useSharedData(userId) {
+  const [data, setData] = useState({ customers: [], records: [], error: '' });
+  const reload = async () => {
+    const [c, r] = await Promise.all([
+      supabase.from('vendor_customers').select('*').order('created_at'),
+      supabase.from('vendor_records').select('*').order('date', { ascending: false }),
+    ]);
+    const error = c.error || r.error;
+    setData({ customers: c.data || [], records: r.data || [], error: error ? `Could not load: ${error.message}` : '' });
+  };
+  useEffect(() => { reload(); }, [userId]);
+  return { ...data, reload };
+}
+
+function MyVendorsView({ state, cardClass, showToast }) {
+  const [code, setCode] = useState('');
+  const { customers, records, error, reload } = useSharedData(state.auth?.userId);
+  const links = customers.filter((c) => c.customer_user_id === state.auth?.userId);
+
+  const join = async (e) => {
+    e.preventDefault();
+    const { data, error: err } = await supabase.rpc('claim_vendor_invite', { code });
+    if (err || !data) return showToast(err?.message || 'Code is invalid or already used');
+    setCode('');
+    await reload();
+    showToast('Vendor added');
+  };
+
+  return (
+    <div className="space-y-6">
+      <h1 className="text-2xl font-bold">My Vendors</h1>
+      {error && <p className="text-sm text-rose-500">{error}</p>}
+      <form onSubmit={join} className={`p-5 rounded-2xl border flex gap-3 ${cardClass}`}>
+        <input aria-label="Invite code" placeholder="Invite code from vendor" value={code} onChange={(e) => setCode(e.target.value)} className="border rounded-lg p-2 text-sm text-slate-900 w-full" />
+        <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded-xl text-sm font-semibold">Join</button>
+      </form>
+      <button type="button" onClick={reload} className="text-sm text-blue-600 font-semibold">Refresh</button>
+      {links.map((v) => {
+        const rows = records.filter((r) => r.customer_id === v.id);
+        const due = rows.reduce((sum, r) => sum + (r.type === 'order' ? r.qty * r.rate : -r.amount), 0);
+        return (
+          <div key={v.id} className={`p-5 rounded-2xl border space-y-2 ${cardClass}`}>
+            <h2 className="font-bold">{v.vendor_name || 'Vendor'} • Due {formatINR(due)}</h2>
+            {rows.map((r) => (
+              <p key={r.id} className="text-sm border-t border-slate-200/30 pt-2">
+                {r.date} • {r.type === 'order' ? `${r.item || 'Order'}: ${r.qty} × ${formatINR(r.rate)} = ${formatINR(r.qty * r.rate)}` : `Paid ${formatINR(r.amount)}`}
+              </p>
+            ))}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function VendorView({ state, setState, cardClass, showToast }) {
+  const emptyCustomer = { name: '', phone: '', item: '', rate: '' };
+  const [customer, setCustomer] = useState(emptyCustomer);
+  const [selectedId, setSelectedId] = useState('');
+  const [order, setOrder] = useState({ date: todayStr(), qty: 1, rate: '' });
+  const [paid, setPaid] = useState('');
+
+  const { customers: allCustomers, records, error, reload } = useSharedData(state.auth?.userId);
+  const customers = allCustomers.filter((c) => c.vendor_id === state.auth?.userId);
+  const selected = customers.find((c) => c.id === selectedId) || customers[0];
+  const balance = (id) => records.filter((r) => r.customer_id === id).reduce((sum, r) => sum + (r.type === 'order' ? r.qty * r.rate : -r.amount), 0);
+  const history = records.filter((r) => r.customer_id === selected?.id).sort((a, b) => b.date.localeCompare(a.date));
+  const field = 'border rounded-lg p-2 text-sm text-slate-900 w-full';
+  const button = 'px-4 py-2 bg-blue-600 text-white rounded-xl text-sm font-semibold';
+
+  const addCustomer = async (e) => {
+    e.preventDefault();
+    if (!customer.name.trim()) return;
+    const { data, error: err } = await supabase.from('vendor_customers')
+      .insert({ ...customer, name: customer.name.trim(), rate: Number(customer.rate) || 0, vendor_name: state.auth.name })
+      .select().single();
+    if (err) return showToast(err.message);
+    await reload();
+    setSelectedId(data.id);
+    setOrder({ ...order, rate: '' });
+    setCustomer(emptyCustomer);
+    showToast('Customer added');
+  };
+
+  const addRecord = async (record, message) => {
+    const { error: err } = await supabase.from('vendor_records').insert({ customer_id: selected.id, ...record });
+    if (err) return showToast(err.message);
+    await reload();
+    showToast(message);
+  };
+
+  const removeRecord = async (id) => {
+    const { error: err } = await supabase.from('vendor_records').delete().eq('id', id);
+    if (err) return showToast(err.message);
+    await reload();
+  };
+
+  const addOrder = (e) => {
+    e.preventDefault();
+    const qty = Number(order.qty);
+    const rate = Number(order.rate === '' ? selected.rate : order.rate);
+    if (!order.date || !(qty > 0) || !(rate > 0)) return showToast('Enter date, quantity and rate');
+    addRecord({ type: 'order', date: order.date, item: selected.item, qty, rate }, 'Order marked');
+  };
+
+  const addPayment = async (e) => {
+    e.preventDefault();
+    if (!(Number(paid) > 0)) return;
+    await addRecord({ type: 'payment', date: todayStr(), amount: Number(paid) }, 'Payment recorded');
+    setPaid('');
+  };
+
+  return (
+    <div className="space-y-6">
+      <h1 className="text-2xl font-bold">My Customers</h1>
+      {error && <p className="text-sm text-rose-500">{error}</p>}
+
+      <form onSubmit={addCustomer} className={`p-5 rounded-2xl border space-y-3 ${cardClass}`}>
+        <h2 className="font-bold">Add Customer</h2>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <input aria-label="Customer name" placeholder="Name" value={customer.name} onChange={(e) => setCustomer({ ...customer, name: e.target.value })} className={field} />
+          <input aria-label="Phone" type="tel" maxLength={10} placeholder="Phone" value={customer.phone} onChange={(e) => setCustomer({ ...customer, phone: e.target.value.replace(/\D/g, '') })} className={field} />
+          <input aria-label="Item" placeholder="Item (Milk, Water Can)" value={customer.item} onChange={(e) => setCustomer({ ...customer, item: e.target.value })} className={field} />
+          <input aria-label="Default rate" type="number" min="0" step="any" placeholder="Rate (₹)" value={customer.rate} onChange={(e) => setCustomer({ ...customer, rate: e.target.value })} className={field} />
+        </div>
+        <button type="submit" className={button}>Add Customer</button>
+      </form>
+
+      {selected && (
+        <div className={`p-5 rounded-2xl border space-y-4 ${cardClass}`}>
+          <select aria-label="Customer" value={selected.id} onChange={(e) => { setSelectedId(e.target.value); setOrder({ ...order, rate: '' }); setPaid(''); }} className={field}>
+            {customers.map((c) => <option key={c.id} value={c.id}>{c.name} (due {formatINR(balance(c.id))})</option>)}
+          </select>
+          {selected.customer_user_id ? (
+            <p className="text-sm text-emerald-600">Customer has joined and can see these entries.</p>
+          ) : (
+            <button type="button" onClick={() => openWhatsApp(selected.phone, `Join me on DailyTrack: sign up, open My Vendors and enter code ${selected.invite_code}`)} className="text-sm text-blue-600 font-semibold">
+              Send invite code {selected.invite_code} on WhatsApp
+            </button>
+          )}
+          <p className="font-bold">Balance due: {formatINR(balance(selected.id))}</p>
+
+          <form onSubmit={addOrder} className="grid grid-cols-3 gap-3">
+            <input aria-label="Order date" type="date" value={order.date} onChange={(e) => setOrder({ ...order, date: e.target.value })} className={field} />
+            <input aria-label="Quantity" type="number" min="0" step="any" placeholder="Qty" value={order.qty} onChange={(e) => setOrder({ ...order, qty: e.target.value })} className={field} />
+            <input aria-label="Order rate" type="number" min="0" step="any" placeholder="Rate (₹)" value={order.rate === '' ? selected.rate || '' : order.rate} onChange={(e) => setOrder({ ...order, rate: e.target.value })} className={field} />
+            <button type="submit" className={`${button} col-span-3`}>Mark Order</button>
+          </form>
+
+          <form onSubmit={addPayment} className="flex gap-3">
+            <input aria-label="Amount received" type="number" min="0" step="any" placeholder="Amount received (₹)" value={paid} onChange={(e) => setPaid(e.target.value)} className={field} />
+            <button type="submit" className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-sm font-semibold whitespace-nowrap">Record Payment</button>
+          </form>
+
+          <button type="button" onClick={() => openWhatsApp(selected.phone, `Hi ${selected.name}, your balance due is ${formatINR(balance(selected.id))}. Thank you!`)} className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-semibold">
+            Send Balance on WhatsApp
+          </button>
+
+          {history.map((r) => (
+            <div key={r.id} className="flex justify-between gap-3 text-sm border-t border-slate-200/30 pt-2">
+              <span>{r.date} • {r.type === 'order' ? `${r.item || 'Order'}: ${r.qty} × ${formatINR(r.rate)} = ${formatINR(r.qty * r.rate)}` : `Paid ${formatINR(r.amount)}`}</span>
+              <button type="button" onClick={() => removeRecord(r.id)} className="text-xs text-rose-500 font-semibold">Delete</button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -1270,72 +1585,26 @@ function LoginView({ isDark, onToggleDark, onLogin }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
 
-  const handleGoogleSignIn = async () => {
-    setError('');
-    setInfo('');
-    if (!isFirebaseConfigured || !auth) {
-      setError('Firebase is not configured.');
-      return;
-    }
-    setGoogleLoading(true);
-    try {
-      const provider = new GoogleAuthProvider();
-      const result = await signInWithPopup(auth, provider);
-      const user = result.user;
-      onLogin({
-        name: user.displayName || user.email?.split('@')[0] || 'User',
-        email: user.email || '',
-        phone: user.phoneNumber || '',
-        provider: 'google',
-      });
-    } catch (err) {
-      setError(err?.message || 'Google Sign-In failed. Please try again.');
-    } finally {
-      setGoogleLoading(false);
-    }
-  };
+  const redirectTo = window.location.origin + window.location.pathname;
 
   const handleEmailAuth = async (e) => {
     e.preventDefault();
     setError('');
     setInfo('');
-    if (!isFirebaseConfigured || !auth) {
-      setError('Firebase is not configured.');
-      return;
-    }
     if (!email.trim() || password.length < 6) {
       setError('Please enter a valid email and a password of at least 6 characters.');
       return;
     }
     setLoading(true);
-    try {
-      if (authMode === 'signup') {
-        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-        if (name.trim()) {
-          await updateProfile(cred.user, { displayName: name.trim() });
-        }
-        onLogin({
-          name: name.trim() || cred.user.email?.split('@')[0] || 'User',
-          email: cred.user.email || email.trim(),
-          provider: 'email',
-        });
-      } else {
-        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-        onLogin({
-          name: cred.user.displayName || cred.user.email?.split('@')[0] || 'User',
-          email: cred.user.email || email.trim(),
-          provider: 'email',
-        });
-      }
-    } catch (err) {
-      setError(err?.message || 'Authentication failed. Please check your details.');
-    } finally {
-      setLoading(false);
-    }
+    const { data, error: err } = authMode === 'signup'
+      ? await supabase.auth.signUp({ email: email.trim(), password, options: { data: { full_name: name.trim() }, emailRedirectTo: redirectTo } })
+      : await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    setLoading(false);
+    if (err) setError(err.message);
+    else if (!data.session) setInfo('Check your email and open the confirmation link, then log in.');
   };
 
   const handleForgotPassword = async () => {
@@ -1345,12 +1614,9 @@ function LoginView({ isDark, onToggleDark, onLogin }) {
       setError('Enter your email address above first, then click Forgot password.');
       return;
     }
-    try {
-      await sendPasswordResetEmail(auth, email.trim());
-      setInfo(`Password reset link sent to ${email.trim()}.`);
-    } catch (err) {
-      setError(err?.message || 'Could not send reset email.');
-    }
+    const { error: err } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo });
+    if (err) setError(err.message);
+    else setInfo(`Password reset link sent to ${email.trim()}.`);
   };
 
   return (
@@ -1392,32 +1658,6 @@ function LoginView({ isDark, onToggleDark, onLogin }) {
             <span>{info}</span>
           </div>
         )}
-
-        {/* Google Sign-In Button */}
-        <button
-          type="button"
-          onClick={handleGoogleSignIn}
-          disabled={googleLoading}
-          className={`w-full py-2.5 px-4 rounded-xl border font-semibold text-sm flex items-center justify-center gap-2.5 transition disabled:opacity-60 ${
-            isDark
-              ? 'bg-slate-700 border-slate-600 text-white hover:bg-slate-600'
-              : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-50'
-          }`}
-        >
-          <svg className="w-4 h-4" viewBox="0 0 24 24">
-            <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-            <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-            <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
-            <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
-          </svg>
-          <span>{googleLoading ? 'Connecting...' : 'Continue with Google'}</span>
-        </button>
-
-        <div className="flex items-center gap-3 text-xs text-slate-400">
-          <div className="flex-1 h-px bg-slate-200/40" />
-          <span>OR</span>
-          <div className="flex-1 h-px bg-slate-200/40" />
-        </div>
 
         {/* Email / Password Form */}
         <form onSubmit={handleEmailAuth} className="space-y-3.5">

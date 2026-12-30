@@ -147,6 +147,8 @@ export default function DailyTrack() {
     return { milkTotal, ironingTotal, pendingClothes, officeTeaTotal, officeCups, providerExpense, providerPaid, totalOutstanding };
   }, [state]);
 
+  const role = state.auth?.role;
+  const isVendor = role === 'vendor';
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'daily', label: 'Daily Entries', icon: PlusCircle },
@@ -159,7 +161,7 @@ export default function DailyTrack() {
     { id: 'payments', label: 'Payments', icon: Wallet },
     { id: 'reports', label: 'Reports', icon: BarChart3 },
     { id: 'settings', label: 'Settings', icon: Settings },
-  ];
+  ].filter((item) => (isVendor ? ['dashboard', 'vendor', 'settings'].includes(item.id) : item.id !== 'vendor'));
 
   const cardClass = isDark
     ? 'bg-slate-800 border-slate-700 text-slate-100'
@@ -176,12 +178,19 @@ export default function DailyTrack() {
       setState((s) => ({
         ...s,
         auth: user
-          ? { isLoggedIn: true, userId: user.id, name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'User', email: user.email || '', phone: '', provider: 'email' }
+          ? { isLoggedIn: true, userId: user.id, role: user.user_metadata?.role || '', name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'User', email: user.email || '', phone: '', provider: 'email' }
           : { isLoggedIn: false, name: '', email: '', phone: '', provider: '' },
       }));
     });
     return () => data.subscription.unsubscribe();
   }, []);
+
+  useEffect(() => { setActiveTab('dashboard'); }, [state.auth?.userId, state.auth?.role]);
+
+  const saveRole = async (value) => {
+    const { error } = await supabase.auth.updateUser({ data: { role: value } });
+    if (error) showToast(error.message);
+  };
 
   if (recovering) {
     return (
@@ -218,6 +227,17 @@ export default function DailyTrack() {
     );
   }
 
+  if (!role) {
+    return (
+      <div className="max-w-sm mx-auto p-6 space-y-3">
+        <h1 className="font-bold text-lg">How will you use DailyTrack?</h1>
+        <button type="button" onClick={() => saveRole('customer')} className="w-full p-3 rounded-xl bg-blue-600 text-white font-semibold">I am a Customer</button>
+        <button type="button" onClick={() => saveRole('vendor')} className="w-full p-3 rounded-xl bg-emerald-600 text-white font-semibold">I am a Vendor</button>
+        {toast && <p className="text-sm text-rose-500">{toast}</p>}
+      </div>
+    );
+  }
+
   return (
     <div className={`min-h-screen flex flex-col md:flex-row ${isDark ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
       {/* Sidebar */}
@@ -235,6 +255,8 @@ export default function DailyTrack() {
           </button>
         </div>
 
+        {!isVendor && (
+        <>
         {/* Mode Switcher */}
         <div className="p-3">
           <div className={`grid grid-cols-2 p-1 rounded-xl ${isDark ? 'bg-slate-800' : 'bg-slate-100'}`}>
@@ -252,6 +274,8 @@ export default function DailyTrack() {
             </button>
           </div>
         </div>
+        </>
+        )}
 
         <nav className="px-3 pb-4 flex md:flex-col gap-1 overflow-x-auto">
           {navItems.map((item) => {
@@ -304,7 +328,11 @@ export default function DailyTrack() {
           </div>
         )}
 
-        {activeTab === 'dashboard' && (
+        {activeTab === 'dashboard' && isVendor && (
+          <VendorDashboard state={state} cardClass={cardClass} onOpen={() => setActiveTab('vendor')} />
+        )}
+
+        {activeTab === 'dashboard' && !isVendor && (
           <div className="space-y-6">
             <div>
               <h1 className="text-2xl font-bold">{isHousehold ? 'Household Dashboard' : 'Office Dashboard'}</h1>
@@ -328,6 +356,7 @@ export default function DailyTrack() {
                 </>
               )}
             </div>
+            <VendorDues state={state} cardClass={cardClass} onOpen={() => setActiveTab('myvendors')} />
           </div>
         )}
 
@@ -365,6 +394,12 @@ export default function DailyTrack() {
 
         {activeTab === 'reports' && (
           <ReportsView state={state} stats={stats} cardClass={cardClass} />
+        )}
+
+        {activeTab === 'settings' && (
+          <button type="button" onClick={() => saveRole(isVendor ? 'customer' : 'vendor')} className="mb-4 text-sm font-semibold text-blue-600">
+            Switch to {isVendor ? 'Customer' : 'Vendor'} account
+          </button>
         )}
 
         {activeTab === 'settings' && (
@@ -912,6 +947,62 @@ function ProvidersView({ state, setState, stats, cardClass, showToast }) {
           );
         })}
       </div>
+    </div>
+  );
+}
+
+function RoleChoice({ role, onChange }) {
+  return (
+    <div role="radiogroup" aria-label="Account type" className="grid grid-cols-2 gap-2">
+      {[['customer', 'Customer'], ['vendor', 'Vendor']].map(([value, label]) => (
+        <button key={value} type="button" role="radio" aria-checked={role === value} onClick={() => onChange(value)} className={`py-2 rounded-xl border text-sm font-semibold ${role === value ? 'bg-blue-600 text-white border-blue-600' : 'text-slate-500'}`}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const balanceOf = (rows) => rows.reduce((sum, r) => sum + (r.type === 'order' ? r.qty * r.rate : -r.amount), 0);
+
+function VendorDashboard({ state, cardClass, onOpen }) {
+  const { customers, records, error } = useSharedData(state.auth?.userId);
+  const mine = customers.filter((c) => c.vendor_id === state.auth?.userId);
+  const ids = new Set(mine.map((c) => c.id));
+  const rows = records.filter((r) => ids.has(r.customer_id));
+  const today = todayStr();
+  const sum = (list) => list.reduce((total, r) => total + r.qty * r.rate, 0);
+  const orders = rows.filter((r) => r.type === 'order');
+  const dues = mine.map((c) => ({ ...c, due: balanceOf(rows.filter((r) => r.customer_id === c.id)) })).filter((c) => c.due > 0).sort((a, b) => b.due - a.due);
+
+  return (
+    <div className="space-y-6">
+      <h1 className="text-2xl font-bold">Vendor Dashboard</h1>
+      {error && <p className="text-sm text-rose-500">{error}</p>}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <StatCard title="Customers" value={mine.length} sub="Added by you" cardClass={cardClass} />
+        <StatCard title="Today's Orders" value={formatINR(sum(orders.filter((r) => r.date === today)))} sub={`${orders.filter((r) => r.date === today).length} entries`} cardClass={cardClass} />
+        <StatCard title="This Month's Sales" value={formatINR(sum(orders.filter((r) => r.date.startsWith(today.slice(0, 7)))))} sub="Orders marked" cardClass={cardClass} />
+        <StatCard title="To Collect" value={formatINR(dues.reduce((total, c) => total + c.due, 0))} sub={`${dues.length} customers`} cardClass={cardClass} highlight />
+      </div>
+      <div className={`p-5 rounded-2xl border space-y-2 ${cardClass}`}>
+        <h2 className="font-bold">Pending payments</h2>
+        {dues.length === 0 && <p className="text-sm text-slate-500">Nothing pending.</p>}
+        {dues.map((c) => <p key={c.id} className="flex justify-between text-sm"><span>{c.name}</span><span>{formatINR(c.due)}</span></p>)}
+        <button type="button" onClick={onOpen} className="px-4 py-2 bg-blue-600 text-white rounded-xl text-sm font-semibold">Mark Orders</button>
+      </div>
+    </div>
+  );
+}
+
+function VendorDues({ state, cardClass, onOpen }) {
+  const { customers, records, error } = useSharedData(state.auth?.userId);
+  const ids = new Set(customers.filter((c) => c.customer_user_id === state.auth?.userId).map((c) => c.id));
+  return (
+    <div className={`p-5 rounded-2xl border ${cardClass}`}>
+      <p className="font-bold">Due to linked vendors: {formatINR(balanceOf(records.filter((r) => ids.has(r.customer_id))))}</p>
+      {error && <p className="text-sm text-rose-500">{error}</p>}
+      <button type="button" onClick={onOpen} className="text-sm font-semibold text-blue-600">View My Vendors</button>
     </div>
   );
 }
@@ -1582,6 +1673,7 @@ function SettingsView({ state, setState, DEFAULT_STATE, cardClass, showToast }) 
 function LoginView({ isDark, onToggleDark, onLogin }) {
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'signup'
   const [name, setName] = useState('');
+  const [role, setRole] = useState('customer');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -1600,7 +1692,7 @@ function LoginView({ isDark, onToggleDark, onLogin }) {
     }
     setLoading(true);
     const { data, error: err } = authMode === 'signup'
-      ? await supabase.auth.signUp({ email: email.trim(), password, options: { data: { full_name: name.trim() }, emailRedirectTo: redirectTo } })
+      ? await supabase.auth.signUp({ email: email.trim(), password, options: { data: { full_name: name.trim(), role }, emailRedirectTo: redirectTo } })
       : await supabase.auth.signInWithPassword({ email: email.trim(), password });
     setLoading(false);
     if (err) setError(err.message);
@@ -1661,6 +1753,8 @@ function LoginView({ isDark, onToggleDark, onLogin }) {
 
         {/* Email / Password Form */}
         <form onSubmit={handleEmailAuth} className="space-y-3.5">
+          {authMode === 'signup' && <RoleChoice role={role} onChange={setRole} />}
+
           {authMode === 'signup' && (
             <div>
               <label className="block text-xs font-medium text-slate-500 mb-1">Full Name</label>
